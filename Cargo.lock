@@ -1299,7 +1299,6 @@ dependencies = [
  "ratatui",
  "rayon",
  "rustix",
- "serde",
  "serde_json",
  "unicode-width",
 ]

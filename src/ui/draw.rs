@@ -15,6 +15,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Clear, Gauge, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
+use std::cmp::Reverse;
 use std::sync::atomic::Ordering::Relaxed;
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -781,7 +782,7 @@ fn draw_plan(f: &mut Frame, app: &mut App, area: Rect, armed: bool) {
             per.push((c, n, b));
         }
     }
-    per.sort_by(|a, b| b.2.cmp(&a.2));
+    per.sort_by_key(|&(_, _, bytes)| Reverse(bytes));
     let review: Vec<&&Item> = sel.iter().filter(|it| it.safety == Safety::Review).collect();
     let caution: Vec<&&Item> = sel.iter().filter(|it| it.safety == Safety::Caution).collect();
     let commands: Vec<String> = sel

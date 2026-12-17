@@ -1,0 +1,120 @@
+name: Release
+
+# Push a version tag to publish a release:
+#
+#   git tag -a v0.1.0 -m "rustyclean 0.1.0" && git push origin v0.1.0
+#
+# The tag must match `version` in Cargo.toml. Each target is tested and built
+# as a static (musl) binary on its own architecture; the archives, their
+# SHA-256 sums and the CHANGELOG.md section for the version become the release.
+# Asset names carry no version, so .../releases/latest/download/<asset> always
+# points at the newest build.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --locked --target "$TARGET"
+
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Package
+        run: |
+          name="rustyclean-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/rustyclean" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: rustyclean-*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write release notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## [$version]" '
+            index($0, head) == 1 { on = 1; next }
+            on && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            on { print }
+          ' CHANGELOG.md | sed '/[^[:space:]]/,$!d' > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+          cat >> notes.md <<EOF
+
+          ## Install
+
+          Static Linux binaries for x86_64 and aarch64, with no runtime dependencies:
+
+          \`\`\`sh
+          target=\$(uname -m)-unknown-linux-musl
+          base=https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME
+          curl -fsSL -O "\$base/rustyclean-\$target.tar.gz" -O "\$base/rustyclean-\$target.tar.gz.sha256"
+          sha256sum -c "rustyclean-\$target.tar.gz.sha256"
+          tar -xzf "rustyclean-\$target.tar.gz"
+          install -Dm755 "rustyclean-\$target/rustyclean" ~/.local/bin/rustyclean
+          \`\`\`
+          EOF
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag --title "rustyclean $GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"

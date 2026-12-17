@@ -24,10 +24,11 @@ First public release.
   process, owned by another user, or recently modified or read.
 - Race-free parallel deletion through directory handles; Docker and conda cleaned with their own
   commands; a private history log of everything removed.
+- Static Linux binaries for x86_64 and aarch64 attached to each GitHub release.
 
 ### Security
 
-These issues were found and fixed in the pre-release review ([`docs/AUDIT.md`](docs/AUDIT.md)) and
+These issues were found and fixed in the pre-release review ([`docs/AUDIT.md`](https://github.com/C15C01337/RustyClean/blob/main/docs/AUDIT.md)) and
 never shipped:
 
 - Deletion never follows a symlink swapped in during removal and never crosses a mount point.

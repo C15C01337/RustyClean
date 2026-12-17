@@ -132,6 +132,22 @@ python3 -I scripts/bench/clean.py target/release/rustyclean /scratch  # works on
 
 Report the machine, kernel and filesystem with any numbers.
 
+## Releasing (maintainers)
+
+1. Set `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and rename *Unreleased* in
+   `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD`.
+2. Commit, push, and wait for CI to pass on `main`.
+3. Tag and push the tag:
+
+   ```sh
+   git tag -a vX.Y.Z -m "rustyclean X.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+The *Release* workflow tests and builds static binaries for x86_64 and aarch64, then publishes the GitHub
+release with the CHANGELOG section as its notes. It refuses a tag that does not match `Cargo.toml`. A tag
+with a hyphen (`v0.2.0-rc.1`) is published as a pre-release.
+
 ## Licence
 
 By contributing, you agree that your contribution is dual-licensed under MIT and Apache-2.0, like the

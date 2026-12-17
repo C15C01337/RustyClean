@@ -7,6 +7,7 @@
 use crate::fmtx::{self, DAY};
 use crate::inuse::InUse;
 use crate::model::{Candidate, Entry, Item, Safety};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -113,7 +114,7 @@ fn common_parent(paths: &[&Path]) -> Option<PathBuf> {
 /// Merge candidates (all with the same rule, group key and safety) into an item.
 pub fn build(id: usize, mut cands: Vec<Candidate>, ctx: &Ctx) -> Item {
     assert!(!cands.is_empty(), "build needs at least one candidate");
-    cands.sort_unstable_by(|a, b| b.m.bytes.cmp(&a.m.bytes));
+    cands.sort_unstable_by_key(|c| Reverse(c.m.bytes));
     let n = cands.len();
     let first = &cands[0];
     let grouped = first.group.is_some();

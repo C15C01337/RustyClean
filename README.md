@@ -45,7 +45,20 @@ a few keystrokes or clicks.
 
 ## Install
 
-rustyclean runs on **Linux** (it reads `/proc`). Building needs **Rust 1.88+**.
+rustyclean runs on **Linux** (it reads `/proc`).
+
+**Prebuilt binary** (static, x86_64 or aarch64) from the [latest release](https://github.com/C15C01337/RustyClean/releases/latest):
+
+```sh
+target=$(uname -m)-unknown-linux-musl
+base=https://github.com/C15C01337/RustyClean/releases/latest/download
+curl -fsSL -O "$base/rustyclean-$target.tar.gz" -O "$base/rustyclean-$target.tar.gz.sha256"
+sha256sum -c "rustyclean-$target.tar.gz.sha256"
+tar -xzf "rustyclean-$target.tar.gz"
+install -Dm755 "rustyclean-$target/rustyclean" ~/.local/bin/rustyclean
+```
+
+**From source** (needs Rust 1.88+):
 
 ```sh
 # Latest from GitHub

@@ -13,6 +13,7 @@ use crate::model::{Action, Candidate, Item, Measure, Safety};
 use crate::planner::{self, Ctx};
 use crate::rules::{self, Signature, TmpClass, mk};
 use rayon::prelude::*;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -419,7 +420,7 @@ fn scan_home(sh: &Shared) {
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
             .filter_map(|e| e.metadata().ok().map(|m| (m.mtime(), e.path())))
             .collect();
-        builds.sort_by(|a, b| b.0.cmp(&a.0));
+        builds.sort_by_key(|&(mtime, _)| Reverse(mtime));
         for (_, p) in builds.into_iter().skip(1) {
             let short: String = rules::file_name(&p).chars().take(10).collect();
             cands.push(Candidate::new(&rules::EDITOR_SERVER_OLD, format!("Old {tool} server · {short}"), p));
