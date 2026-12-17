@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="518" viewBox="0 0 880 518" role="img" aria-label="rustyclean performance: scan and cleanup timings" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>rustyclean performance: scan and cleanup timings</title>
+<rect width="880" height="518" rx="10" fill="#16161e"/>
+<text x="28.0" y="40.0" font-size="18" fill="#e6ebff" font-weight="700" text-anchor="start">Performance</text>
+<text x="28.0" y="62.0" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">Ryzen 7 5800H (8 cores / 16 threads), WSL2, ext4, warm page cache; medians of repeated runs.</text>
+<rect x="28" y="82" width="264.0" height="104" rx="8" fill="#1f2335" stroke="#3b4261"/>
+<text x="46.0" y="126.0" font-size="32" fill="#e6ebff" font-weight="700" text-anchor="start">0.38 s</text>
+<text x="46.0" y="152.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">scan 410,555 files</text>
+<text x="46.0" y="172.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="start">a real dev home, Docker skipped</text>
+<rect x="308.0" y="82" width="264.0" height="104" rx="8" fill="#1f2335" stroke="#3b4261"/>
+<text x="326.0" y="126.0" font-size="32" fill="#e6ebff" font-weight="700" text-anchor="start">0.66 s</text>
+<text x="326.0" y="152.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">clean 74k files + 18k dirs</text>
+<text x="326.0" y="172.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="start">synthetic tree, scan included</text>
+<rect x="588.0" y="82" width="264.0" height="104" rx="8" fill="#1f2335" stroke="#3b4261"/>
+<text x="606.0" y="126.0" font-size="32" fill="#e6ebff" font-weight="700" text-anchor="start">5.2×</text>
+<text x="606.0" y="152.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">faster than rm -rf</text>
+<text x="606.0" y="172.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="start">rm -rf took 3.46 s on the same tree</text>
+<text x="28.0" y="230.0" font-size="14" fill="#e6ebff" font-weight="700" text-anchor="start">Scan time by thread count (lower is better)</text>
+<line x1="80" y1="446.0" x2="840" y2="446.0" stroke="#3b4261" stroke-width="1" stroke-opacity="1"/>
+<text x="70.0" y="450.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="end">0.0 s</text>
+<line x1="80" y1="398.5" x2="840" y2="398.5" stroke="#3b4261" stroke-width="1" stroke-opacity="0.5"/>
+<text x="70.0" y="402.5" font-size="12" fill="#8189b3" font-weight="400" text-anchor="end">0.5 s</text>
+<line x1="80" y1="351.0" x2="840" y2="351.0" stroke="#3b4261" stroke-width="1" stroke-opacity="0.5"/>
+<text x="70.0" y="355.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="end">1.0 s</text>
+<line x1="80" y1="303.5" x2="840" y2="303.5" stroke="#3b4261" stroke-width="1" stroke-opacity="0.5"/>
+<text x="70.0" y="307.5" font-size="12" fill="#8189b3" font-weight="400" text-anchor="end">1.5 s</text>
+<line x1="80" y1="256.0" x2="840" y2="256.0" stroke="#3b4261" stroke-width="1" stroke-opacity="0.5"/>
+<text x="70.0" y="260.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="end">2.0 s</text>
+<path d="M131.3 446.0V285.2Q131.3 281.2 135.3 281.2H151.3Q155.3 281.2 155.3 285.2V446.0Z" fill="#338ced"/>
+<text x="143.3" y="466.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="middle">2</text>
+<text x="143.3" y="273.2" font-size="12" fill="#e6ebff" font-weight="700" text-anchor="middle">1.74 s</text>
+<path d="M258.0 446.0V317.6Q258.0 313.6 262.0 313.6H278.0Q282.0 313.6 282.0 317.6V446.0Z" fill="#338ced"/>
+<text x="270.0" y="466.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="middle">4</text>
+<path d="M384.7 446.0V362.1Q384.7 358.1 388.7 358.1H404.7Q408.7 358.1 408.7 362.1V446.0Z" fill="#338ced"/>
+<text x="396.7" y="466.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="middle">8</text>
+<path d="M511.3 446.0V409.8Q511.3 405.8 515.3 405.8H531.3Q535.3 405.8 535.3 409.8V446.0Z" fill="#338ced"/>
+<text x="523.3" y="466.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="middle">16</text>
+<path d="M638.0 446.0V415.0Q638.0 411.0 642.0 411.0H658.0Q662.0 411.0 662.0 415.0V446.0Z" fill="#338ced"/>
+<text x="650.0" y="466.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="middle">32</text>
+<text x="650.0" y="403.0" font-size="12" fill="#e6ebff" font-weight="700" text-anchor="middle">0.37 s</text>
+<text x="650.0" y="483.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="middle">default (2 × cores)</text>
+<path d="M764.7 446.0V390.5Q764.7 386.5 768.7 386.5H784.7Q788.7 386.5 788.7 390.5V446.0Z" fill="#338ced"/>
+<text x="776.7" y="466.0" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="middle">64</text>
+<text x="460.0" y="502.0" font-size="12" fill="#8189b3" font-weight="400" text-anchor="middle">scanner threads (--threads)</text>
+</svg>
