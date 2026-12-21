@@ -1,29 +1,41 @@
-//! The scanner: four concurrent phases on a work-stealing pool, streaming items
-//! to the UI as soon as each one is measured.
+//! The scanner: concurrent phases on a work-stealing pool, streaming items to
+//! the UI as soon as each one is measured.
 //!
-//! * temp    – classify every entry of /tmp and /var/tmp
-//! * caches  – known cache / agent locations in $HOME
+//! * temp    – classify every entry of the temp directories
+//! * caches  – known cache / agent locations in the home directory
 //! * projects– walk project trees for node_modules, venvs, build output (pruned)
 //! * docker  – reclaimable space reported by the docker daemon
+//! * windows – leftovers of Windows itself, and the Recycle Bin (Windows only)
 
 use crate::config::ScanConfig;
 use crate::fmtx::{self, DAY, HOUR};
 use crate::inuse::InUse;
-use crate::model::{Action, Candidate, Item, Measure, Safety};
+use crate::model::{Action, Candidate, Item, Safety};
+use crate::os;
 use crate::planner::{self, Ctx};
-use crate::rules::{self, Signature, TmpClass, mk};
+use crate::rules::{self, Signature, TmpClass, TmpKind, mk};
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::fs::FileType;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-pub const PHASES: [&str; 4] = ["temp", "caches", "projects", "docker"];
+#[cfg(windows)]
+mod windows;
+
+pub const PHASES: &[&str] = &[
+    "temp",
+    "caches",
+    "projects",
+    "docker",
+    #[cfg(windows)]
+    "windows",
+];
 pub const PHASE_PENDING: u8 = 0;
 pub const PHASE_RUNNING: u8 = 1;
 pub const PHASE_DONE: u8 = 2;
@@ -45,12 +57,18 @@ pub struct Progress {
     pub files: AtomicU64,
     pub dirs: AtomicU64,
     pub bytes: AtomicU64,
-    pub phase: [AtomicU8; 4],
+    pub phase: [AtomicU8; PHASES.len()],
+    /// Set when nobody is interested in this scan any more.
+    pub cancel: AtomicBool,
 }
 
 impl Progress {
     pub fn phase(&self, i: usize) -> u8 {
         self.phase[i].load(Relaxed)
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Relaxed)
     }
 }
 
@@ -96,7 +114,9 @@ pub fn run_blocking(cfg: Arc<ScanConfig>) -> (Vec<Item>, f64, u64) {
 
 struct Shared<'a> {
     cfg: &'a ScanConfig,
-    ctx: Ctx<'a>,
+    now: i64,
+    /// Filled in while the phases are already measuring; `None` if that failed.
+    inuse: &'a OnceLock<Option<InUse>>,
     tx: &'a Sender<ScanEvent>,
     prog: &'a Progress,
 }
@@ -104,37 +124,63 @@ struct Shared<'a> {
 /// Candidates merge into one item when rule, group key and safety all match.
 type GroupKey = (&'static str, String, Safety);
 
+/// Where one phase puts its measured candidates.
 #[derive(Default)]
-struct Groups(Mutex<HashMap<GroupKey, Vec<Candidate>>>);
+struct Groups {
+    /// Measured before it was known what is in use.
+    early: Mutex<Vec<Candidate>>,
+    groups: Mutex<HashMap<GroupKey, Vec<Candidate>>>,
+}
 
 impl Groups {
-    fn add(&self, c: Candidate) {
-        let key = (c.rule.id, c.group.clone().unwrap_or_default(), c.safety);
-        self.0.lock().unwrap().entry(key).or_default().push(c);
-    }
-
+    /// The phase is over: turn everything that is left into items.
     fn flush(self, sh: &Shared) {
-        for (_, cands) in self.0.into_inner().unwrap() {
-            sh.send(planner::build(next_id(), cands, &sh.ctx));
+        sh.finish_early(&self);
+        let ctx = sh.ctx();
+        for (_, cands) in self.groups.into_inner().unwrap() {
+            sh.send(planner::build(next_id(), cands, &ctx));
         }
     }
 }
 
 impl Shared<'_> {
+    /// Waits until it is known what running processes use.
+    fn ctx(&self) -> Ctx<'_> {
+        let inuse = self.inuse.wait().as_ref().expect("cannot tell what is in use");
+        Ctx { now: self.now, uid: self.cfg.uid, inuse, home: &self.cfg.home }
+    }
+
     fn send(&self, item: Item) {
         let _ = self.tx.send(ScanEvent::Item(Box::new(item)));
     }
 
     /// Finalize a measured candidate: individual items go out now, grouped ones wait.
-    fn submit(&self, mut c: Candidate, groups: &Groups) {
+    fn submit(&self, c: Candidate, groups: &Groups) {
         if c.m.bytes == 0 && c.m.files == 0 && c.m.errors == 0 {
             return;
         }
-        planner::adjust(&mut c, &self.ctx);
+        // Never block a worker that could be measuring the next one.
+        if self.inuse.get().is_none() {
+            groups.early.lock().unwrap().push(c);
+            return;
+        }
+        self.finish_early(groups);
+        self.finish(c, groups);
+    }
+
+    fn finish_early(&self, groups: &Groups) {
+        let early = std::mem::take(&mut *groups.early.lock().unwrap());
+        early.into_iter().for_each(|c| self.finish(c, groups));
+    }
+
+    fn finish(&self, mut c: Candidate, groups: &Groups) {
+        let ctx = self.ctx();
+        planner::adjust(&mut c, &ctx);
         if c.group.is_some() {
-            groups.add(c);
+            let key = (c.rule.id, c.group.clone().unwrap_or_default(), c.safety);
+            groups.groups.lock().unwrap().entry(key).or_default().push(c);
         } else {
-            self.send(planner::build(next_id(), vec![c], &self.ctx));
+            self.send(planner::build(next_id(), vec![c], &ctx));
         }
     }
 }
@@ -146,10 +192,13 @@ fn run(cfg: &ScanConfig, tx: Sender<ScanEvent>, prog: &Progress) {
         .thread_name(|i| format!("rc-scan-{i}"))
         .build()
         .expect("failed to build scan pool");
-    pool.install(|| {
-        let inuse = InUse::snapshot(&cfg.roots());
-        let sh =
-            Shared { cfg, ctx: Ctx { now: fmtx::now(), uid: cfg.uid, inuse: &inuse, home: &cfg.home }, tx: &tx, prog };
+    let inuse = OnceLock::new();
+    let snapshot = || {
+        let found = std::panic::catch_unwind(|| InUse::snapshot(&cfg.roots())).ok();
+        let _ = inuse.set(found);
+    };
+    let scan = || {
+        let sh = Shared { cfg, now: fmtx::now(), inuse: &inuse, tx: &tx, prog };
         let phase = |i: usize, f: fn(&Shared)| {
             prog.phase[i].store(PHASE_RUNNING, Relaxed);
             f(&sh);
@@ -163,80 +212,46 @@ fn run(cfg: &ScanConfig, tx: Sender<ScanEvent>, prog: &Progress) {
             } else {
                 s.spawn(|_| phase(2, scan_projects));
             }
-            if cfg.docker {
+            // Docker's data is on the system disk (on Windows, in a virtual disk there).
+            if cfg.docker && cfg.covers(&cfg.home) {
                 s.spawn(|_| phase(3, scan_docker));
             } else {
                 prog.phase[3].store(PHASE_SKIPPED, Relaxed);
             }
+            #[cfg(windows)]
+            if cfg.win.system.is_some() {
+                s.spawn(|_| phase(4, windows::scan_system));
+            } else {
+                prog.phase[4].store(PHASE_SKIPPED, Relaxed);
+            }
         });
+    };
+    std::thread::scope(|t| {
+        t.spawn(snapshot);
+        pool.install(scan);
     });
     let _ = tx.send(ScanEvent::Done { secs: t0.elapsed().as_secs_f64() });
 }
 
 // ── measuring ──────────────────────────────────────────────────────────────
 
-/// Disk usage of a path (never follows symlinks), parallel over subdirectories.
-pub fn measure(path: &Path, prog: Option<&Progress>) -> Measure {
-    let md = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(_) => return Measure { errors: 1, ..Default::default() },
-    };
-    let mut m = Measure::default();
-    m.add_meta(&md);
-    if md.is_dir() {
-        m = m.merge(measure_dir(path, md.dev(), prog));
-    } else if let Some(p) = prog {
-        p.files.fetch_add(1, Relaxed);
-        p.bytes.fetch_add(m.bytes, Relaxed);
-    }
-    m
-}
-
-fn measure_dir(dir: &Path, dev: u64, prog: Option<&Progress>) -> Measure {
-    let rd = match fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(_) => return Measure { errors: 1, ..Default::default() },
-    };
-    let mut m = Measure::default();
-    let mut subdirs: Vec<PathBuf> = Vec::new();
-    for ent in rd {
-        let Ok(ent) = ent else {
-            m.errors += 1;
-            continue;
-        };
-        match ent.metadata() {
-            Ok(md) => {
-                m.add_meta(&md);
-                // Stay on one filesystem: a mount inside a cache is not ours to count.
-                if md.is_dir() && md.dev() == dev {
-                    subdirs.push(ent.path());
-                }
-            }
-            Err(_) => m.errors += 1,
-        }
-    }
-    if let Some(p) = prog {
-        p.files.fetch_add(m.files, Relaxed);
-        p.bytes.fetch_add(m.bytes, Relaxed);
-    }
-    if !subdirs.is_empty() {
-        let sub = subdirs.par_iter().map(|d| measure_dir(d, dev, prog)).reduce(Measure::default, Measure::merge);
-        m = m.merge(sub);
-    }
-    m
-}
-
-fn owner(path: &Path) -> Option<u32> {
-    fs::symlink_metadata(path).ok().map(|m| m.uid())
-}
-
 fn real_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false)
 }
 
+/// Is this one of the trees that package managers build from hard links?
+fn hard_linked(c: &Candidate) -> bool {
+    let rule = |r: &crate::model::Rule| c.rule.id == r.id;
+    [&rules::UV_CACHE, &rules::PNPM_STORE, &rules::CONDA_PKGS, &rules::PY_VENV, &rules::CONDA_ENV].into_iter().any(rule)
+        || rule(&rules::NODE_MODULES) && real_dir(&c.path.join(".pnpm"))
+}
+
 fn measured(mut c: Candidate, prog: &Progress) -> Candidate {
-    c.m = measure(&c.path, Some(prog));
-    c.owner = owner(&c.path);
+    c.m = os::measure(&c.path, hard_linked(&c), Some(prog));
+    c.owner = os::owner(&c.path);
+    if c.action == Action::Delete {
+        c.blocked = os::delete_blocker(&c.path);
+    }
     if c.m.accessed > 0 {
         c.last_used = Some(c.last_used.map_or(c.m.accessed, |u| u.max(c.m.accessed)));
     }
@@ -245,9 +260,24 @@ fn measured(mut c: Candidate, prog: &Progress) -> Candidate {
 
 // ── phase: temp dirs ───────────────────────────────────────────────────────
 
+#[cfg(unix)]
+fn tmp_kind(t: &FileType) -> TmpKind {
+    use std::os::unix::fs::FileTypeExt;
+    match t {
+        t if t.is_dir() => TmpKind::Dir,
+        t if t.is_socket() || t.is_fifo() || t.is_block_device() || t.is_char_device() => TmpKind::Special,
+        _ => TmpKind::File,
+    }
+}
+
+#[cfg(windows)]
+fn tmp_kind(t: &FileType) -> TmpKind {
+    if t.is_dir() { TmpKind::Dir } else { TmpKind::File }
+}
+
 fn scan_tmp(sh: &Shared) {
     let groups = Groups::default();
-    for root in &sh.cfg.tmp_roots {
+    for root in sh.cfg.tmp_roots.iter().filter(|r| sh.cfg.covers(r)) {
         let Ok(rd) = fs::read_dir(root) else { continue };
         let entries: Vec<_> = rd.flatten().collect();
         // mkdtemp() stems shared by 3+ siblings mark tool-generated temp dirs.
@@ -261,7 +291,7 @@ fn scan_tmp(sh: &Shared) {
             let name = ent.file_name().to_string_lossy().into_owned();
             let path = ent.path();
             let Ok(ft) = ent.file_type() else { return };
-            match rules::classify_tmp(&name, &ft) {
+            match rules::classify_tmp(&name, tmp_kind(&ft)) {
                 TmpClass::Protected(why) => {
                     let mut c = Candidate::new(&rules::SYSTEM_TMP, rules::SYSTEM_TMP.label, path)
                         .grouped(root.to_string_lossy());
@@ -364,7 +394,7 @@ fn scan_home(sh: &Shared) {
     let mut cands: Vec<Candidate> = Vec::new();
 
     for t in rules::HOME_TARGETS {
-        let p = home.join(t.rel);
+        let p = rules::under(home, t.rel);
         if real_dir(&p) {
             cands.push(Candidate::new(t.rule, t.label, p));
         }
@@ -379,46 +409,47 @@ fn scan_home(sh: &Shared) {
             let name = ent.file_name().to_string_lossy().into_owned();
             let (rule, label) = match rules::cache_child(&name) {
                 Some((r, l)) => (r, l.to_string()),
-                None => (&rules::APP_CACHE, format!("~/.cache/{name}")),
+                None => (&rules::APP_CACHE, format!("~{MAIN_SEPARATOR}.cache{MAIN_SEPARATOR}{name}")),
             };
             cands.push(Candidate::new(rule, label, ent.path()));
         }
     }
 
-    for base in rules::CONDA_BASES {
-        let base = home.join(base);
+    #[cfg(unix)]
+    let conda_homes = [home];
+    #[cfg(windows)]
+    let conda_homes = [home, &sh.cfg.win.local];
+    for base in conda_homes.iter().flat_map(|h| rules::CONDA_BASES.iter().map(|b| h.join(b))) {
         let pkgs = base.join("pkgs");
         if !real_dir(&pkgs) {
             continue;
         }
-        let conda = base.join("bin/conda");
+        let conda = rules::under(&base, rules::CONDA_PROGRAM);
         let mut c = Candidate::new(&rules::CONDA_PKGS, format!("Conda packages · {}", rules::file_name(&base)), pkgs);
-        match fs::metadata(&conda) {
-            // Only run a binary we own: as root with someone else's --home, running
-            // their (writable) conda would hand them root.
-            Ok(md) if md.is_file() && md.uid() == sh.cfg.uid => {
-                c.action = Action::Command {
-                    program: conda.to_string_lossy().into_owned(),
-                    args: vec!["clean".into(), "--all".into(), "--yes".into()],
-                };
-            }
-            Ok(md) if md.is_file() => {
-                c.downgrade(
-                    Safety::Review,
-                    "the conda binary is not yours, so it is not run: the folder would be deleted directly",
-                );
-            }
-            _ => c.downgrade(Safety::Review, "no conda binary found: the folder would be deleted directly"),
+        if os::may_run(&conda, sh.cfg.uid) {
+            c.action = Action::Command {
+                program: conda.to_string_lossy().into_owned(),
+                args: vec!["clean".into(), "--all".into(), "--yes".into()],
+            };
+        } else if conda.is_file() {
+            let why = if cfg!(windows) {
+                "conda is not run as administrator: the folder would be deleted directly"
+            } else {
+                "the conda binary is not yours, so it is not run: the folder would be deleted directly"
+            };
+            c.downgrade(Safety::Review, why);
+        } else {
+            c.downgrade(Safety::Review, "no conda binary found: the folder would be deleted directly");
         }
         cands.push(c);
     }
 
     for (rel, tool) in rules::EDITOR_BINS {
-        let Ok(rd) = fs::read_dir(home.join(rel)) else { continue };
+        let Ok(rd) = fs::read_dir(rules::under(home, rel)) else { continue };
         let mut builds: Vec<(i64, PathBuf)> = rd
             .flatten()
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-            .filter_map(|e| e.metadata().ok().map(|m| (m.mtime(), e.path())))
+            .filter_map(|e| e.metadata().ok().map(|m| (fmtx::unix(m.modified()), e.path())))
             .collect();
         builds.sort_by_key(|&(mtime, _)| Reverse(mtime));
         for (_, p) in builds.into_iter().skip(1) {
@@ -430,8 +461,18 @@ fn scan_home(sh: &Shared) {
     // Caches are rewritten all the time, so recency means nothing here; open files
     // are still caught by the in-use check.
     let groups = Groups::default();
+    #[cfg(windows)]
+    windows::scan_app_data(sh, &mut cands);
+    cands.retain(|c| sh.cfg.covers(&c.path));
+    drop_nested(&mut cands);
     cands.into_par_iter().for_each(|c| sh.submit(measured(c, sh.prog), &groups));
     groups.flush(sh);
+}
+
+/// Drop whatever lies inside another candidate, so that nothing counts twice.
+fn drop_nested(cands: &mut Vec<Candidate>) {
+    let all: HashSet<PathBuf> = cands.iter().map(|c| c.path.clone()).collect();
+    cands.retain(|c| !c.path.ancestors().skip(1).any(|dir| all.contains(dir)));
 }
 
 // ── phase: project walk ────────────────────────────────────────────────────
@@ -440,67 +481,103 @@ fn scan_home(sh: &Shared) {
 struct WalkCtx {
     depth: u16,
     project: Option<Arc<PathBuf>>,
-    /// The first-level folder under the walk root: the fallback grouping for
+    /// The first-level folder under the walk root or home: the fallback grouping for
     /// caches that are not inside a recognisable project.
     top: Option<Arc<PathBuf>>,
     parent: u32,
-    home_root: bool,
+    /// Somewhere the user keeps code. The rest of a disk may hold programs that
+    /// need their node_modules or venv, so nothing there is SAFE.
+    trusted: bool,
+    /// Inside a folder that syncs to the cloud.
+    cloud: bool,
+}
+
+impl WalkCtx {
+    /// Hold back what was found somewhere that calls for a closer look.
+    fn caution(&self, c: &mut Candidate) {
+        if !self.trusted {
+            c.downgrade(
+                Safety::Review,
+                "outside your home and code folders, and not in a git repository: make sure no program needs it",
+            );
+        }
+        if self.cloud {
+            c.downgrade(Safety::Review, "in a synced folder: deleting it here deletes it from the cloud too");
+        }
+    }
 }
 
 fn walk_skips(cfg: &ScanConfig) -> HashSet<PathBuf> {
     let mut s: HashSet<PathBuf> = HashSet::new();
     s.extend(cfg.tmp_roots.iter().cloned());
     s.insert(cfg.cache_dir.clone());
-    s.insert(cfg.home.join("go/pkg"));
+    s.insert(rules::under(&cfg.home, "go/pkg"));
     s.insert(cfg.home.join(".cache"));
     for t in rules::HOME_TARGETS {
-        s.insert(cfg.home.join(t.rel));
+        s.insert(rules::under(&cfg.home, t.rel));
     }
     for b in rules::CONDA_BASES {
         s.insert(cfg.home.join(b));
     }
-    for p in rules::SYSTEM_SKIP {
-        s.insert(PathBuf::from(p));
-    }
+    #[cfg(unix)]
+    s.extend(rules::SYSTEM_SKIP.iter().map(PathBuf::from));
+    #[cfg(windows)]
+    windows::add_walk_skips(cfg, &mut s);
     s
 }
 
 fn scan_projects(sh: &Shared) {
     let groups = Groups::default();
     let skips = walk_skips(sh.cfg);
-    sh.cfg.project_roots.par_iter().for_each(|root| {
-        let wc = WalkCtx { depth: 0, project: None, top: None, parent: 0, home_root: *root == sh.cfg.home };
+    sh.cfg.project_roots.par_iter().filter(|r| sh.cfg.covers(r)).for_each(|root| {
+        let trusted = !(cfg!(windows) && root.parent().is_none());
+        #[cfg(windows)]
+        let cloud = root.ancestors().any(|dir| rules::cloud_folder(&rules::file_name(dir)));
+        #[cfg(unix)]
+        let cloud = false;
+        let wc = WalkCtx { depth: 0, project: None, top: None, parent: 0, trusted, cloud };
         walk(sh, &groups, &skips, root, &wc);
     });
     groups.flush(sh);
 }
 
 fn walk(sh: &Shared, groups: &Groups, skips: &HashSet<PathBuf>, dir: &Path, wc: &WalkCtx) {
-    if wc.depth > MAX_DEPTH {
+    if wc.depth > MAX_DEPTH || sh.prog.cancelled() {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else { return };
     sh.prog.dirs.fetch_add(1, Relaxed);
 
     let mut markers = 0u32;
+    #[cfg(windows)]
+    let mut installed = false;
     let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
     for ent in rd.flatten() {
         let name = ent.file_name();
         let name = name.to_string_lossy();
         markers |= rules::marker_of(&name);
-        if ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        #[cfg(windows)]
+        {
+            installed |= rules::installed_program(&name);
+        }
+        if os::enterable(&ent) {
             subdirs.push((name.into_owned(), ent.path()));
         }
     }
 
     if wc.depth > 0 {
         if let Some(rule) = rules::content_rule(markers) {
-            let c = content_candidate(rule, dir, wc);
+            let mut c = content_candidate(rule, dir, wc);
+            wc.caution(&mut c);
             sh.submit(measured(c, sh.prog), groups);
             return;
         }
         if markers & mk::CONDA_BASE != 0 {
             return; // a conda installation: its pkgs are handled by the caches phase
+        }
+        #[cfg(windows)]
+        if installed {
+            return; // a program, not a project: it needs everything in here
         }
     }
 
@@ -509,10 +586,22 @@ fn walk(sh: &Shared, groups: &Groups, skips: &HashSet<PathBuf>, dir: &Path, wc: 
         p => p.clone(),
     };
     let parent_name = rules::file_name(dir);
+    let here = WalkCtx { trusted: wc.trusted || markers & mk::GIT != 0, ..wc.clone() };
+    let is_home = dir == sh.cfg.home;
+    #[cfg(windows)]
+    let is_drive = wc.depth == 0 && dir.parent().is_none();
+    let holds_profiles = sh.cfg.profiles_dir() == Some(dir);
 
     let mut next: Vec<PathBuf> = Vec::new();
     for (name, path) in subdirs {
-        if wc.home_root && wc.depth == 0 && (name.starts_with('.') || rules::HOME_SKIP_TOP.contains(&name.as_str())) {
+        if is_home && (name.starts_with('.') || rules::HOME_SKIP_TOP.contains(&name.as_str())) {
+            continue;
+        }
+        if holds_profiles && path != sh.cfg.home {
+            continue; // somebody else's
+        }
+        #[cfg(windows)]
+        if is_drive && rules::drive_skip(&name) {
             continue;
         }
         if rules::walk_ignored(&name) || skips.contains(&path) {
@@ -531,6 +620,7 @@ fn walk(sh: &Shared, groups: &Groups, skips: &HashSet<PathBuf>, dir: &Path, wc: 
             if let Some(why) = cm.caveat {
                 c.downgrade(Safety::Review, why);
             }
+            here.caution(&mut c);
             sh.submit(measured(c, sh.prog), groups);
             continue;
         }
@@ -538,8 +628,22 @@ fn walk(sh: &Shared, groups: &Groups, skips: &HashSet<PathBuf>, dir: &Path, wc: 
     }
 
     next.par_iter().for_each(|p| {
-        let top = if wc.depth == 0 { Some(Arc::new(p.clone())) } else { wc.top.clone() };
-        let child = WalkCtx { depth: wc.depth + 1, project: project.clone(), top, parent: markers, home_root: false };
+        let top = if wc.depth == 0 || is_home { Some(Arc::new(p.clone())) } else { wc.top.clone() };
+        #[cfg(windows)]
+        let (code, cloud) = {
+            let name = rules::file_name(p);
+            (is_drive && crate::windirs::is_code_folder(&name), wc.cloud || rules::cloud_folder(&name))
+        };
+        #[cfg(unix)]
+        let (code, cloud) = (false, false);
+        let child = WalkCtx {
+            depth: wc.depth + 1,
+            project: project.clone(),
+            top,
+            parent: markers,
+            trusted: here.trusted || code || *p == sh.cfg.home,
+            cloud,
+        };
         walk(sh, groups, skips, p, &child)
     });
 }
@@ -555,7 +659,7 @@ fn content_candidate(rule: &'static crate::model::Rule, dir: &Path, wc: &WalkCtx
     if rule.id == rules::PY_VENV.id {
         // Python reads pyvenv.cfg on every interpreter start; together with the file
         // atimes inside (imports read .pyc files) this tells us when it was last used.
-        c.last_used = fs::metadata(dir.join("pyvenv.cfg")).ok().map(|m| m.atime());
+        c.last_used = fs::metadata(dir.join("pyvenv.cfg")).ok().map(|m| fmtx::unix(m.accessed())).filter(|&t| t > 0);
         if wc.parent & mk::PY_REPRO == 0 {
             c.downgrade(
                 Safety::Review,
@@ -576,6 +680,7 @@ fn scan_docker(sh: &Shared) {
     for c in crate::docker::candidates() {
         sh.submit(c, &groups);
     }
+    groups.flush(sh);
 }
 
 #[cfg(test)]
@@ -583,17 +688,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn measure_counts_files_and_skips_symlinks() {
-        let dir = std::env::temp_dir().join(format!("rc-measure-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("a/b")).unwrap();
-        fs::write(dir.join("a/one"), vec![1u8; 10_000]).unwrap();
-        fs::write(dir.join("a/b/two"), vec![2u8; 20_000]).unwrap();
-        std::os::unix::fs::symlink("/usr", dir.join("link")).unwrap();
-        let m = measure(&dir, None);
-        assert_eq!(m.files, 3); // two files + the symlink itself
-        assert!(m.bytes >= 30_000 && m.bytes < 1_000_000, "bytes={}", m.bytes);
-        assert!(m.newest > 0);
-        fs::remove_dir_all(&dir).unwrap();
+    fn nested_candidates_count_once() {
+        let c = |p: &str| Candidate::new(&rules::PIP_CACHE, p, p);
+        let mut v = vec![c("/h/launcher/web/Cache"), c("/h/launcher"), c("/h/launcher-2"), c("/h/x/y")];
+        drop_nested(&mut v);
+        let left: Vec<&str> = v.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(left, ["/h/launcher", "/h/launcher-2", "/h/x/y"]);
     }
 }

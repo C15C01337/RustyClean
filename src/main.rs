@@ -1,4 +1,5 @@
-//! rustyclean: a fast, safety-first disk cleaner for Linux developers.
+//! rustyclean: a fast, safety-first disk cleaner for developers, on Linux and
+//! Windows.
 //!
 //! Finds and explains what AI coding agents, package managers, build tools,
 //! browsers and Docker leave behind, ranks it by how much you get back and how
@@ -10,15 +11,19 @@
 //! |-----------|---------------------------------------------------------------|
 //! | `config`  | command line, validated scan roots                            |
 //! | `rules`   | the detection catalog and the matchers that apply it          |
-//! | `scan`    | four concurrent scan phases, streaming measured candidates    |
-//! | `inuse`   | which paths running processes hold (from `/proc`)             |
+//! | `scan`    | concurrent scan phases, streaming measured candidates         |
+//! | `os`      | everything that differs between Linux and Windows             |
+//! | `inuse`   | which paths running processes hold                            |
 //! | `planner` | safety downgrades, grouping, priority score                   |
-//! | `clean`   | guard, race-free deletion, tool commands, history log         |
+//! | `clean`   | guard, parallel deletion, tool commands, history log          |
 //! | `docker`  | reclaimable Docker space via the docker CLI                   |
 //! | `report`  | headless `scan` / `clean` / `rules` output                    |
 //! | `ui`      | the terminal UI                                               |
 
-#![forbid(unsafe_code)]
+// No `unsafe` at all on Linux. Windows has no safe wrapper for the calls that
+// make deletion race-free, so `os::windows` (and nothing else) may use it.
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(windows, deny(unsafe_code))]
 
 mod clean;
 mod config;
@@ -26,17 +31,21 @@ mod docker;
 mod fmtx;
 mod inuse;
 mod model;
+mod os;
 mod planner;
 mod report;
 mod rules;
 mod scan;
 mod ui;
+#[cfg(windows)]
+mod windirs;
 
 use clap::Parser;
 use config::{Cli, Cmd};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    os::harden();
     let cli = Cli::parse();
     if let Some(Cmd::Rules) = cli.cmd {
         return report::rules();
@@ -45,6 +54,7 @@ fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => {
             eprintln!("rustyclean: {e}");
+            os::pause_if_standalone();
             return ExitCode::from(2);
         }
     };
@@ -53,6 +63,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("rustyclean: {e}");
+                os::pause_if_standalone();
                 ExitCode::FAILURE
             }
         },

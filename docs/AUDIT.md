@@ -1,4 +1,9 @@
-# Security and code review: rustyclean 0.1.0
+# Security and code review
+
+- [rustyclean 0.1.0](#rustyclean-010) (Linux), 2026-12-17
+- [Windows version, 0.2.0](#windows-version-020), 2026-12-21
+
+# rustyclean 0.1.0
 
 | | |
 |---|---|
@@ -248,3 +253,68 @@ What the program itself touches:
   `git config user.email` to your GitHub `…@users.noreply.github.com` address before the first commit.
 - Enable **private vulnerability reporting** in the repository settings (Security → Advisories) so the
   process in `SECURITY.md` works.
+
+# Windows version, 0.2.0
+
+| | |
+|---|---|
+| Date | 2026-12-21 |
+| Scope | Everything that changed since 0.1.0: the platform layer in `src/os`, the Windows rules and scanner, the guard, the disk picker, the CI and release workflows |
+| Method | Line-by-line review; RC-14, 15, 18 and 19 proved with a failing test or a probe on Windows 11 before they were fixed, the others found by reading; all tests on Linux and on Windows 11; `clippy -D warnings` for both, with `undocumented_unsafe_blocks` for Windows; a real cleanup of a throw-away folder through the UI; the locked dependencies compared with the RustSec advisory database (208 crates, none affected) |
+| Result | 9 issues found and fixed before the first Windows release. Residual risks are listed below. |
+
+## What is new in the threat model
+
+- **Downloads is where a Windows program is run from**, and web pages can put files there. Whatever is next to
+  `rustyclean.exe` is not to be trusted.
+- **Administrator rights.** Restarted with *Run as admin*, the program must not run code from, or decide what to protect
+  by, anything a normal program of the same user can change.
+- **A whole disk is searched**, so Windows, installed programs and other people's profiles are within reach.
+
+## Findings
+
+| ID | Severity | Finding | Status |
+|---|---|---|---|
+| RC-14 | High | A `docker.exe` next to `rustyclean.exe` was run | Fixed |
+| RC-15 | Medium | As administrator, projects of other users could be SAFE | Fixed |
+| RC-16 | Medium | As administrator, PowerShell could load a module from the user's Documents | Fixed |
+| RC-17 | Medium | Protected system folders came from environment variables | Fixed |
+| RC-18 | Low | With `--home`, the guard did not know the system folders, and the UI still offered disks | Fixed |
+| RC-19 | Low | `--projects` inside a synced folder lost the "deletes it from the cloud too" warning | Fixed |
+| RC-20 | Low | Default temp folders were checked before links in them were resolved | Fixed |
+| RC-21 | Low | *Run as admin* dropped a dry-run that was switched on in the UI | Fixed |
+| RC-22 | Info | The Windows jobs in CI and in the release would have failed | Fixed |
+
+- **RC-14.** `docker` was started by name. Windows then looks in the folder of the running program first. A probe
+  with another program under that name confirmed it. `docker.exe` is now looked up in Program Files and then in `PATH`,
+  and started by its full path. In addition, `SetDefaultDllDirectories` limits libraries that are loaded later to `System32`. The
+  same probe with 26 library names showed that none is loaded from the program's own folder.
+- **RC-15.** On Linux, ownership keeps other users' files at REVIEW. The Windows version has no such check, so a git
+  repository in `C:\Users\someone` counted as the user's own. The walk now enters only the user's own profile, and the
+  guard refuses the others unless `--projects` points there.
+- **RC-16.** `Delete-DeliveryOptimizationCache` and `Clear-RecycleBin` are found through `PSModulePath`, which starts with a
+  folder the user can write to. The command now sets it to the modules that came with Windows.
+- **RC-17.** A user can override `SystemRoot` or `ProgramFiles` for their own programs. The folders now come from
+  `GetSystemWindowsDirectoryW` and `SHGetKnownFolderPath`, and are protected by name on every disk as well.
+- **RC-18.** `--home X --projects C:\` would have passed `C:\Windows\System32\x` through the guard. The scanner never
+  offers it, but the guard is there for the case that the scanner is wrong. It now always knows this machine's folders.
+- **RC-22.** GitHub's Windows runners are elevated, where `conda` is not run on purpose, and a test expected it to be. Git
+  there checks files out with CRLF, which the release's version check does not match; `.gitattributes` now
+  keeps LF everywhere.
+
+## `unsafe`
+
+There is none outside `src/os/windows`; the compiler refuses it. Inside, each block is one system call or reads a
+buffer such a call just filled, and has a comment that says why it is sound. No function that is exported from there is
+`unsafe`. `query` accepts only types that are tied to the right information class, so it cannot be misused either.
+
+## Residual risks (accepted)
+
+| Risk | Why it is accepted / mitigation |
+|---|---|
+| *Run as admin* is tested only up to Windows' own question | It cannot be answered by an automated test. What is different as administrator is covered by unit tests. |
+| Open files of programs that run as administrator are invisible to a normal user | Windows itself usually refuses to delete a file that is open. |
+| If the list of open files is incomplete (Windows denies it, or it takes over 4 seconds), an app's other caches may not be LOCKED | Files that are open stay, and what is deleted is a cache. |
+| On a shared data disk (not in `C:\Users`), projects of other users look like your own | Only if Windows lets you delete them, and only in a git repository or code folder. Everything else there is REVIEW. |
+| As administrator, a junction planted by another program of the same user could redirect the history log | It can only create or extend a file called `history.jsonl`. |
+| The `.exe` is not code-signed | Releases have SHA-256 sums, and are built by a public workflow from the tagged source. |

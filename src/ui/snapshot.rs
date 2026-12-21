@@ -4,15 +4,17 @@
 //! cargo test -- --ignored --exact ui::snapshot::render_readme_screenshots
 //! ```
 //!
-//! writes `docs/screenshots/*.svg`. Every path and name below is made up, so
-//! the images never show anything from the machine that renders them.
+//! writes `docs/screenshots/*.svg`. The Windows ones are rendered on Windows, by
+//! `ui::snapshot::windows::render_windows_screenshots`. Every path and name below
+//! is made up, so the images never show anything from the machine that renders
+//! them.
 
 use super::app::{App, Btn, CatSel, Mode};
 use super::theme;
 use crate::config::ScanConfig;
 use crate::fmtx::{self, DAY};
 use crate::inuse::InUse;
-use crate::model::{Action, Candidate, Category, Item, Measure, Rule, Safety};
+use crate::model::{Action, Candidate, Category, Disk, Item, Measure, Rule, Safety};
 use crate::planner::{self, Ctx};
 use crate::rules as r;
 use crate::scan::{PHASE_DONE, PHASE_RUNNING, Progress, ScanHandle};
@@ -21,7 +23,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -33,15 +35,7 @@ const MB: f64 = 1024.0 * 1024.0;
 // ── demo data ──────────────────────────────────────────────────────────────
 
 fn cfg() -> ScanConfig {
-    ScanConfig {
-        home: PathBuf::from(HOME),
-        cache_dir: PathBuf::from(HOME).join(".cache"),
-        tmp_roots: vec![PathBuf::from("/tmp")],
-        project_roots: vec![PathBuf::from(HOME)],
-        docker: true,
-        threads: 32,
-        uid: 1000,
-    }
+    ScanConfig { docker: true, ..ScanConfig::for_test(Path::new(HOME), Path::new("/tmp")) }
 }
 
 fn cand(rule: &'static Rule, name: &str, path: &str, mb: f64, files: u64, age_days: f64) -> Candidate {
@@ -360,9 +354,33 @@ fn render(app: &mut App, cols: u16, rows: u16) -> Buffer {
 }
 
 fn save(name: &str, title: &str, buf: &Buffer) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/screenshots");
+    // Set when the tests run on another machine than the one that built them.
+    let dir = std::env::var_os("RUSTYCLEAN_SCREENSHOTS")
+        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/screenshots"), Into::into);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("{name}.svg")), to_svg(buf, title)).unwrap();
+}
+
+/// The disk picker, as Windows shows it before the first scan.
+fn picker() -> App {
+    let disk = |root: &str, label: &str, fs: &str, total: u64, free: u64| Disk {
+        root: root.into(),
+        label: label.into(),
+        fs: fs.into(),
+        total: total << 30,
+        free: free << 30,
+        removable: fs == "exFAT",
+        system: root == "C:\\",
+    };
+    let mut app = demo_app(Vec::new());
+    app.scan_secs = None;
+    app.disks = vec![
+        disk("C:\\", "Windows", "NTFS", 475, 21),
+        disk("D:\\", "Projects", "NTFS", 931, 402),
+        disk("E:\\", "Backup stick", "exFAT", 119, 87),
+    ];
+    app.mode = Mode::Disks;
+    app
 }
 
 // ── screenshots ────────────────────────────────────────────────────────────
@@ -374,6 +392,9 @@ fn demo_screens_render() {
     select_safe(&mut app);
     let svg = to_svg(&render(&mut app, 124, 38), "test");
     assert!(svg.starts_with("<svg") && svg.contains("rustyclean") && svg.trim_end().ends_with("</svg>"));
+    let disks = to_svg(&render(&mut picker(), 124, 34), "test");
+    // Spaces are not drawn, so they are not in the text either.
+    assert!(disks.contains("Projects") && disks.contains("Chooseadisk"));
     assert_eq!(svg.matches("/home/").count(), svg.matches(HOME).count(), "only demo paths appear");
 }
 
@@ -415,11 +436,195 @@ fn render_readme_screenshots() {
     app.scan_files = 268_114;
     app.scan_dirs = 31_207;
     let progress = Arc::new(Progress::default());
-    for (i, phase) in [PHASE_DONE, PHASE_DONE, PHASE_RUNNING, PHASE_RUNNING].into_iter().enumerate() {
-        progress.phase[i].store(phase, Relaxed);
+    for (slot, state) in progress.phase.iter().zip([PHASE_DONE, PHASE_DONE, PHASE_RUNNING, PHASE_RUNNING]) {
+        slot.store(state, Relaxed);
     }
     let (_tx, rx) = std::sync::mpsc::channel();
     let started = Instant::now().checked_sub(Duration::from_millis(240)).unwrap_or_else(Instant::now);
     app.scan = Some(ScanHandle { rx, progress, started });
     save("scanning", "rustyclean — scanning", &render(&mut app, COLS, ROWS));
+}
+
+/// What the same screens show on Windows.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    const HOME: &str = r"C:\Users\dev";
+
+    fn cand(rule: &'static Rule, name: &str, path: &str, mb: f64, files: u64, age_days: f64) -> Candidate {
+        super::cand(rule, name, &path.replace('~', HOME), mb, files, age_days)
+    }
+
+    /// `n` entries of one place, as one item.
+    fn group(
+        rule: &'static Rule,
+        name: &str,
+        dir: &str,
+        names: &[&str],
+        n: usize,
+        mb: f64,
+        age: f64,
+    ) -> Vec<Candidate> {
+        (0..n)
+            .map(|i| {
+                let share = mb * 2.0 * (n - i) as f64 / (n * (n + 1)) as f64;
+                let part =
+                    names[i % names.len()].replace("{}", &format!("{:08x}", 0x9e37_79b9u32.wrapping_mul(i as u32 + 1)));
+                cand(rule, name, &format!(r"{dir}\{part}"), share, 40 + i as u64 * 9, age).grouped(dir)
+            })
+            .collect()
+    }
+
+    fn locked(mut c: Candidate, why: &str) -> Vec<Candidate> {
+        c.lock(why);
+        vec![c]
+    }
+
+    fn demo_items() -> Vec<Item> {
+        const NEEDS_ADMIN: &str = "needs administrator rights: run rustyclean as administrator to clean it";
+        let inuse = InUse::default();
+        let ctx = Ctx { now: fmtx::now(), uid: 0, inuse: &inuse, home: Path::new(HOME) };
+        let caches =
+            [r"Default\Cache", r"Default\Code Cache", r"Profile 1\Cache", r"Profile 1\Code Cache", "ShaderCache"];
+        let one = |rule, name, path, mb, files, age| vec![cand(rule, name, path, mb, files, age)];
+        let groups: Vec<Vec<Candidate>> = vec![
+            group(
+                &r::BROWSER_CACHE,
+                "Chrome cache",
+                r"~\AppData\Local\Google\Chrome\User Data",
+                &caches,
+                5,
+                4120.0,
+                2.0,
+            ),
+            group(&r::BROWSER_CACHE, "Edge cache", r"~\AppData\Local\Microsoft\Edge\User Data", &caches, 5, 910.0, 9.0),
+            group(
+                &r::NATIVE_LIBS,
+                "Extracted native libraries",
+                r"~\AppData\Local\Temp",
+                &[".{}-00000000.node"],
+                347,
+                2430.0,
+                4.0,
+            ),
+            group(
+                &r::GFX_CACHE,
+                "NVIDIA DirectX shader cache",
+                r"~\AppData\Local\NVIDIA\DXCache",
+                &["{}.nvph"],
+                120,
+                2210.0,
+                1.0,
+            ),
+            group(
+                &r::CRASH_REPORTS,
+                "Program crash dumps",
+                r"~\AppData\Local\CrashDumps",
+                &["app.exe.{}.dmp"],
+                9,
+                312.0,
+                30.0,
+            ),
+            group(
+                &r::PY_CACHES,
+                "Python caches · ml-notebooks",
+                r"D:\code\ml-notebooks",
+                &[r"src\{}\__pycache__"],
+                37,
+                48.0,
+                20.0,
+            ),
+            group(
+                &r::INSTALLER_TEMP,
+                "NSIS installer leftovers",
+                r"~\AppData\Local\Temp",
+                &["ns{}.tmp"],
+                6,
+                210.0,
+                40.0,
+            ),
+            one(&r::NODE_MODULES, "node_modules · webapp", r"D:\code\webapp\node_modules", 1240.0, 61_233, 23.0),
+            one(&r::RUST_TARGET, "target · api-server", r"D:\code\api-server\target", 4800.0, 18_744, 41.0),
+            one(&r::JVM_CACHE, "Gradle caches", r"~\.gradle\caches", 3350.0, 30_852, 120.0),
+            one(&r::NPM_CACHE, "npm download cache", r"~\AppData\Local\npm-cache\_cacache", 1890.0, 24_110, 12.0),
+            one(&r::UV_CACHE, "uv cache", r"~\AppData\Local\uv\cache", 1130.0, 22_640, 18.0),
+            one(&r::APP_UPDATER, "notes-updater", r"~\AppData\Local\notes-updater", 420.0, 6, 75.0),
+            one(&r::DOTNET_OBJ, "obj · Shop.Api", r"D:\code\Shop\Shop.Api\obj", 260.0, 1_240, 33.0),
+            one(&r::NUGET_PACKAGES, "NuGet packages", r"~\.nuget\packages", 2760.0, 48_300, 26.0),
+            one(&r::BROWSER_BINARIES, "Playwright browsers", r"~\AppData\Local\ms-playwright", 1010.0, 1_410, 64.0),
+            one(&r::AGENT_HISTORY, "Claude Code transcripts & memory", r"~\.claude\projects", 420.0, 1_302, 0.1),
+            one(&r::TRASH, "Recycle Bin D:", r"D:\$Recycle.Bin", 640.0, 905, 80.0),
+            one(&r::DRIVER_SETUP, "NVIDIA driver installers", r"C:\NVIDIA\DisplayDriver\560.10", 890.0, 1_015, 210.0),
+            locked(
+                cand(&r::WEB_APP_CACHE, "Chatty web cache", r"~\AppData\Roaming\Chatty\Cache", 730.0, 5_120, 0.0),
+                "in use by Chatty.exe (pid 21480)",
+            ),
+            locked(
+                cand(
+                    &r::VIRTUAL_DISK,
+                    "WSL virtual disk · Ubuntu",
+                    r"~\AppData\Local\wsl\Ubuntu\ext4.vhdx",
+                    87_500.0,
+                    1,
+                    0.0,
+                ),
+                r::VIRTUAL_DISK_HINT,
+            ),
+            locked(cand(&r::HIBERNATION, "Hibernation file", r"C:\hiberfil.sys", 6500.0, 1, 0.5), r::ADVICE[0].3),
+            locked(
+                cand(
+                    &r::WIN_UPDATE,
+                    "Windows Update downloads",
+                    r"C:\Windows\SoftwareDistribution\Download",
+                    1980.0,
+                    310,
+                    16.0,
+                ),
+                NEEDS_ADMIN,
+            ),
+            locked(cand(&r::WIN_LOGS, "Archived servicing logs", r"C:\Windows\Logs\CBS", 145.0, 7, 28.0), NEEDS_ADMIN),
+        ];
+        groups.into_iter().enumerate().map(|(i, g)| planner::build(i + 1, g, &ctx)).collect()
+    }
+
+    fn app() -> App {
+        let disks = picker().disks;
+        let mut cfg = ScanConfig::for_test(Path::new(HOME), &Path::new(HOME).join("AppData"));
+        cfg.disks = disks.iter().take(2).map(|d| d.root.clone()).collect();
+        let mut app = demo_app(demo_items());
+        app.cfg = Arc::new(cfg);
+        app.disks = disks;
+        (app.scan_secs, app.scan_files, app.scan_dirs) = (Some(1.96), 366_076, 3_944);
+        app
+    }
+
+    #[test]
+    fn demo_screens_render_on_windows() {
+        let mut app = app();
+        select_safe(&mut app);
+        let svg = to_svg(&render(&mut app, 124, 38), "test");
+        assert!(svg.contains("Chromecache") && !svg.contains("/home/"));
+        assert_eq!(svg.matches(r"C:\Users").count(), svg.matches(HOME).count(), "only demo paths appear");
+    }
+
+    #[test]
+    #[ignore = "writes docs/screenshots; run explicitly"]
+    fn render_windows_screenshots() {
+        const COLS: u16 = 124;
+        const ROWS: u16 = 38;
+        save("windows-disks", "RustyClean — choose a disk", &render(&mut picker(), COLS, 34));
+
+        let mut main = app();
+        select_safe(&mut main);
+        put_cursor_on(&mut main, "Chrome cache");
+        save("windows", "RustyClean — C: and D:", &render(&mut main, COLS, ROWS));
+
+        let mut system = app();
+        system.cat = CatSel::Cat(Category::System);
+        system.dirty = true;
+        select_safe(&mut system);
+        put_cursor_on(&mut system, "WSL virtual disk");
+        save("windows-system", "RustyClean — Windows System", &render(&mut system, COLS, ROWS));
+    }
 }

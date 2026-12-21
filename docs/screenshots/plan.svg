@@ -465,7 +465,7 @@
 <path d="M1116.5 276.0V295.0" stroke="#7dcfff" stroke-width="3" fill="none"/>
 <path d="M1125.5 276.0V295.0" stroke="#4f7c9a" stroke-width="1.2" fill="none"/>
 <text x="950.0 959.0 968.0 977.0 986.0 995.0 1004.0 1013.0" y="290.0" fill="#4a5175">_cacache</text>
-<rect x="23.0" y="295.0" width="36.4" height="19.4" fill="#374230"/>
+<rect x="23.0" y="295.0" width="27.4" height="19.4" fill="#374230"/>
 <rect x="194.0" y="295.0" width="756.4" height="19.4" fill="#1f2335"/>
 <path d="M18.5 295.0V314.0" stroke="#3b4261" stroke-width="1.2" fill="none"/>
 <text x="32.0" y="309.0" fill="#9ece6a">■</text>

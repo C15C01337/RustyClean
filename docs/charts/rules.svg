@@ -1,51 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="468" viewBox="0 0 880 468" role="img" aria-label="60 detection rules by safety level and category" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
-<title>60 detection rules by safety level and category</title>
-<rect width="880" height="468" rx="10" fill="#16161e"/>
-<text x="28.0" y="40.0" font-size="18" fill="#e6ebff" font-weight="700" text-anchor="start">60 detection rules</text>
-<text x="28.0" y="62.0" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">Every item rustyclean finds is matched by one of them; each carries a safety level, a reason and how it comes back.</text>
-<path d="M28.0 84.0H546.1Q546.1 84.0 546.1 84.0V108.0Q546.1 108.0 546.1 108.0H28.0Z" fill="#0aac23"/>
-<text x="38.0" y="100.5" font-size="13" fill="#11131c" font-weight="700" text-anchor="start">SAFE 38</text>
-<path d="M548.1 84.0H779.8Q779.8 84.0 779.8 84.0V108.0Q779.8 108.0 779.8 108.0H548.1Z" fill="#fbb315"/>
-<text x="558.1" y="100.5" font-size="13" fill="#11131c" font-weight="700" text-anchor="start">REVIEW 17</text>
-<path d="M781.8 84.0H836.4Q836.4 84.0 836.4 84.0V108.0Q836.4 108.0 836.4 108.0H781.8Z" fill="#dc3c3d"/>
-<path d="M838.4 84.0H848.0Q852.0 84.0 852.0 88.0V104.0Q852.0 108.0 848.0 108.0H838.4Z" fill="#6b7394"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="494" viewBox="0 0 880 494" role="img" aria-label="84 detection rules by safety level and category" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>84 detection rules by safety level and category</title>
+<rect width="880" height="494" rx="10" fill="#16161e"/>
+<text x="28.0" y="40.0" font-size="18" fill="#e6ebff" font-weight="700" text-anchor="start">84 detection rules</text>
+<text x="28.0" y="62.0" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">64 on Linux, 20 more on Windows. Each one carries a safety level, a reason and how it comes back.</text>
+<path d="M28.0 84.0H485.7Q485.7 84.0 485.7 84.0V108.0Q485.7 108.0 485.7 108.0H28.0Z" fill="#0aac23"/>
+<text x="38.0" y="100.5" font-size="13" fill="#11131c" font-weight="700" text-anchor="start">SAFE 47</text>
+<path d="M487.7 84.0H770.1Q770.1 84.0 770.1 84.0V108.0Q770.1 108.0 770.1 108.0H487.7Z" fill="#fbb315"/>
+<text x="497.7" y="100.5" font-size="13" fill="#11131c" font-weight="700" text-anchor="start">REVIEW 29</text>
+<path d="M772.1 84.0H811.0Q811.0 84.0 811.0 84.0V108.0Q811.0 108.0 811.0 108.0H772.1Z" fill="#dc3c3d"/>
+<path d="M813.0 84.0H848.0Q852.0 84.0 852.0 88.0V104.0Q852.0 108.0 848.0 108.0H813.0Z" fill="#6b7394"/>
 <rect x="28" y="124" width="12" height="12" rx="2" fill="#0aac23"/>
-<text x="46.0" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">SAFE  38  (63%)</text>
+<text x="46.0" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">SAFE  47  (56%)</text>
 <rect x="197.0" y="124" width="12" height="12" rx="2" fill="#fbb315"/>
-<text x="215.0" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">REVIEW  17  (28%)</text>
+<text x="215.0" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">REVIEW  29  (35%)</text>
 <rect x="382.4" y="124" width="12" height="12" rx="2" fill="#dc3c3d"/>
-<text x="400.4" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">CAUTION  4  (7%)</text>
+<text x="400.4" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">CAUTION  4  (5%)</text>
 <rect x="559.5999999999999" y="124" width="12" height="12" rx="2" fill="#6b7394"/>
-<text x="577.6" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">LOCKED  1  (2%)</text>
+<text x="577.6" y="134.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">LOCKED  4  (5%)</text>
 <text x="28.0" y="176.0" font-size="14" fill="#e6ebff" font-weight="700" text-anchor="start">Rules per category</text>
 <text x="28.0" y="205.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Package caches</text>
 <path d="M198.0 194.0H808.0Q812.0 194.0 812.0 198.0V204.0Q812.0 208.0 808.0 208.0H198.0Z" fill="#338ced"/>
-<text x="820.0" y="205.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">16</text>
+<text x="820.0" y="205.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">17</text>
 <text x="28.0" y="231.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Build artifacts</text>
-<path d="M198.0 220.0H616.1Q620.1 220.0 620.1 224.0V230.0Q620.1 234.0 616.1 234.0H198.0Z" fill="#338ced"/>
-<text x="628.1" y="231.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">11</text>
-<text x="28.0" y="257.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">AI agents</text>
-<path d="M198.0 246.0H501.0Q505.0 246.0 505.0 250.0V256.0Q505.0 260.0 501.0 260.0H198.0Z" fill="#338ced"/>
-<text x="513.0" y="257.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">8</text>
-<text x="28.0" y="283.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Temp files</text>
-<path d="M198.0 272.0H462.6Q466.6 272.0 466.6 276.0V282.0Q466.6 286.0 462.6 286.0H198.0Z" fill="#338ced"/>
-<text x="474.6" y="283.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">7</text>
-<text x="28.0" y="309.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">App caches</text>
-<path d="M198.0 298.0H385.9Q389.9 298.0 389.9 302.0V308.0Q389.9 312.0 385.9 312.0H198.0Z" fill="#338ced"/>
-<text x="397.9" y="309.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">5</text>
-<text x="28.0" y="335.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Browser automation</text>
-<path d="M198.0 324.0H347.5Q351.5 324.0 351.5 328.0V334.0Q351.5 338.0 347.5 338.0H198.0Z" fill="#338ced"/>
-<text x="359.5" y="335.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">4</text>
-<text x="28.0" y="361.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Docker</text>
-<path d="M198.0 350.0H347.5Q351.5 350.0 351.5 354.0V360.0Q351.5 364.0 347.5 364.0H198.0Z" fill="#338ced"/>
-<text x="359.5" y="361.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">4</text>
-<text x="28.0" y="387.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Virtual envs</text>
-<path d="M198.0 376.0H309.1Q313.1 376.0 313.1 380.0V386.0Q313.1 390.0 309.1 390.0H198.0Z" fill="#338ced"/>
-<text x="321.1" y="387.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">3</text>
-<text x="28.0" y="413.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">node_modules</text>
-<path d="M198.0 402.0H232.4Q236.4 402.0 236.4 406.0V412.0Q236.4 416.0 232.4 416.0H198.0Z" fill="#338ced"/>
-<text x="244.4" y="413.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">1</text>
-<text x="28.0" y="439.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">ML models</text>
-<path d="M198.0 428.0H232.4Q236.4 428.0 236.4 432.0V438.0Q236.4 442.0 232.4 442.0H198.0Z" fill="#338ced"/>
-<text x="244.4" y="439.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">1</text>
+<path d="M198.0 220.0H771.9Q775.9 220.0 775.9 224.0V230.0Q775.9 234.0 771.9 234.0H198.0Z" fill="#338ced"/>
+<text x="783.9" y="231.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">16</text>
+<text x="28.0" y="257.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">App caches</text>
+<path d="M198.0 246.0H627.4Q631.4 246.0 631.4 250.0V256.0Q631.4 260.0 627.4 260.0H198.0Z" fill="#338ced"/>
+<text x="639.4" y="257.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">12</text>
+<text x="28.0" y="283.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Windows system</text>
+<path d="M198.0 272.0H555.2Q559.2 272.0 559.2 276.0V282.0Q559.2 286.0 555.2 286.0H198.0Z" fill="#338ced"/>
+<text x="567.2" y="283.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">10</text>
+<text x="28.0" y="309.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">AI agents</text>
+<path d="M198.0 298.0H482.9Q486.9 298.0 486.9 302.0V308.0Q486.9 312.0 482.9 312.0H198.0Z" fill="#338ced"/>
+<text x="494.9" y="309.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">8</text>
+<text x="28.0" y="335.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Temp files</text>
+<path d="M198.0 324.0H482.9Q486.9 324.0 486.9 328.0V334.0Q486.9 338.0 482.9 338.0H198.0Z" fill="#338ced"/>
+<text x="494.9" y="335.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">8</text>
+<text x="28.0" y="361.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Browser automation</text>
+<path d="M198.0 350.0H338.5Q342.5 350.0 342.5 354.0V360.0Q342.5 364.0 338.5 364.0H198.0Z" fill="#338ced"/>
+<text x="350.5" y="361.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">4</text>
+<text x="28.0" y="387.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Docker</text>
+<path d="M198.0 376.0H338.5Q342.5 376.0 342.5 380.0V386.0Q342.5 390.0 338.5 390.0H198.0Z" fill="#338ced"/>
+<text x="350.5" y="387.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">4</text>
+<text x="28.0" y="413.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">Virtual envs</text>
+<path d="M198.0 402.0H302.4Q306.4 402.0 306.4 406.0V412.0Q306.4 416.0 302.4 416.0H198.0Z" fill="#338ced"/>
+<text x="314.4" y="413.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">3</text>
+<text x="28.0" y="439.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">node_modules</text>
+<path d="M198.0 428.0H230.1Q234.1 428.0 234.1 432.0V438.0Q234.1 442.0 230.1 442.0H198.0Z" fill="#338ced"/>
+<text x="242.1" y="439.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">1</text>
+<text x="28.0" y="465.5" font-size="13" fill="#e6ebff" font-weight="400" text-anchor="start">ML models</text>
+<path d="M198.0 454.0H230.1Q234.1 454.0 234.1 458.0V464.0Q234.1 468.0 230.1 468.0H198.0Z" fill="#338ced"/>
+<text x="242.1" y="465.5" font-size="13" fill="#8189b3" font-weight="400" text-anchor="start">1</text>
 </svg>

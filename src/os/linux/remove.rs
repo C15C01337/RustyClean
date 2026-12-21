@@ -8,7 +8,7 @@
 //! cleaner needs on top: progress counting, read-only trees (the Go module
 //! cache), unreadable directories, and never crossing a mount point.
 
-use super::CleanProgress;
+use crate::clean::CleanProgress;
 use rayon::prelude::*;
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -29,7 +29,7 @@ fn dir_flags() -> OFlags {
 
 /// Remove a file, a symlink (the link only) or a whole directory tree.
 ///
-/// The caller must have validated `p` with the [`Guard`](super::guard::Guard);
+/// The caller must have validated `p` with the [`Guard`](crate::clean::Guard);
 /// in particular its parent must already be a canonical path.
 pub fn remove_path(p: &Path, prog: &CleanProgress) -> io::Result<()> {
     let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
@@ -177,8 +177,8 @@ fn make_writable(dir: BorrowedFd<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::sandbox;
     use super::*;
+    use crate::clean::tests::sandbox;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
 

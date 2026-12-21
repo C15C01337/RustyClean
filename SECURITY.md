@@ -3,8 +3,8 @@
 rustyclean deletes files, so a bug can destroy data. Treat these as security issues:
 
 - anything that deletes, or offers as SAFE, data outside what the selected item describes;
-- following a symlink, crossing a mount point or escaping a scan root during deletion;
-- anything that lets one local user make rustyclean (especially when run as root) delete or modify
+- following a symlink or junction, crossing a mount point or escaping a scan root during deletion;
+- anything that lets one local user make rustyclean (especially when run as root or administrator) delete or modify
   another user's files, or run a program they control;
 - terminal escape injection or other ways a file name can affect your terminal or output;
 - leaking paths or other data from your machine anywhere other than your own terminal and the private
@@ -24,8 +24,8 @@ Please **do not open a public issue**. Report it privately through GitHub:
 
 Please include:
 
-- the rustyclean version (`rustyclean --version`), kernel and filesystem;
-- the exact command line, and whether you ran it as root;
+- the rustyclean version (`rustyclean --version`), kernel or Windows version, and filesystem;
+- the exact command line, and whether you ran it as root or administrator;
 - a minimal reproduction, ideally a script that builds the directory layout under a scratch directory and
   runs rustyclean with `--home`, `--tmp`, `--no-docker` and `--dry-run`.
 
@@ -37,4 +37,4 @@ prefer otherwise.
 ## Design and past review
 
 The threat model, the safety mechanisms and the findings of the pre-release review are in
-[`docs/AUDIT.md`](docs/AUDIT.md).
+[`docs/AUDIT.md`](docs/AUDIT.md). It has a part for 0.1.0 (Linux) and one for the Windows version, added in 0.2.0.

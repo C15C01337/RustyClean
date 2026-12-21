@@ -64,7 +64,8 @@ pub fn parse_size(s: &str) -> u64 {
 }
 
 pub fn candidates() -> Vec<Candidate> {
-    let Some(out) = run_capture("docker", &["system", "df", "--format", "{{json .}}"], Duration::from_secs(8)) else {
+    let Some(docker) = crate::os::docker_program() else { return Vec::new() };
+    let Some(out) = run_capture(&docker, &["system", "df", "--format", "{{json .}}"], Duration::from_secs(8)) else {
         return Vec::new();
     };
     let mut v = Vec::new();
@@ -86,8 +87,12 @@ pub fn candidates() -> Vec<Candidate> {
         };
         let mut c = Candidate::new(rule, rule.label, format!("docker://{}", kind.to_lowercase().replace(' ', "-")));
         c.m = Measure { bytes: reclaim, files: total.saturating_sub(active), ..Default::default() };
-        c.action = Action::Command { program: "docker".into(), args: args.iter().map(|s| s.to_string()).collect() };
+        c.action = Action::Command { program: docker.clone(), args: args.iter().map(|s| s.to_string()).collect() };
         c.display = Some(format!("docker · {total} {what}, {active} in use"));
+        if cfg!(windows) {
+            c.notes
+                .push("frees space inside Docker's virtual disk; compact that disk to give it back to Windows".into());
+        }
         v.push(c);
     }
     v

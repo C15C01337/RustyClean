@@ -3,15 +3,17 @@
 //!
 //! To add a rule: add an entry to `catalog!` below (it is listed in
 //! [`ALL_RULES`] automatically), then point a matcher at it in `tmp.rs`,
-//! `home.rs` or `project.rs`.
+//! `home.rs`, `project.rs` or `windows.rs`. Put `#[cfg(windows)]` or
+//! `#[cfg(unix)]` in front of a rule that exists, or reads, differently there.
 
 use crate::model::{Category, Rule, Safety};
 
 /// Defines every rule as a `pub static` and collects them, in order, into
 /// [`ALL_RULES`], so a new rule cannot be left out of the listing.
 macro_rules! catalog {
-    ($($name:ident: $cat:ident, $safety:ident, $label:literal, $why:literal, $regen:literal;)*) => {
+    ($($(#[$meta:meta])* $name:ident: $cat:ident, $safety:ident, $label:literal, $why:literal, $regen:literal;)*) => {
         $(
+            $(#[$meta])*
             pub static $name: Rule = Rule {
                 id: stringify!($name),
                 label: $label,
@@ -23,7 +25,7 @@ macro_rules! catalog {
         )*
 
         /// Every rule, in catalog order (used by `rustyclean rules` and tests).
-        pub static ALL_RULES: &[&Rule] = &[$(&$name),*];
+        pub static ALL_RULES: &[&Rule] = &[$($(#[$meta])* &$name),*];
     };
 }
 
@@ -35,11 +37,21 @@ catalog! {
     AI_TMP: AiAgents, Safe, "AI agent temp files",
         "Scratch files, shell sessions, sandboxes and logs that coding agents write to the temp dir and rarely clean up.",
         "Agents recreate whatever they need on their next run.";
+    #[cfg(unix)]
     CLAUDE_TMP: AiAgents, Safe, "Claude Code session temp",
         "Per-project scratch space Claude Code keeps under /tmp/claude-<uid>: task output, scratchpads, bash diffs, bundled skills.",
         "Recreated automatically by the next Claude Code session.";
+    #[cfg(windows)]
+    CLAUDE_TMP: AiAgents, Safe, "Claude Code session temp",
+        "Per-project scratch space Claude Code keeps under %TEMP%\\claude: task output, scratchpads, bash diffs.",
+        "Recreated automatically by the next Claude Code session.";
+    #[cfg(unix)]
     NATIVE_LIBS: AiAgents, Safe, "Extracted native libraries",
         "Hidden .so/.node files that single-binary CLIs built with Bun (Claude Code and other agents) unpack into /tmp on every launch and never remove.",
+        "Re-extracted automatically the next time the CLI starts.";
+    #[cfg(windows)]
+    NATIVE_LIBS: AiAgents, Safe, "Extracted native libraries",
+        ".node / .dll files that single-binary CLIs built with Bun or napi-rs (Claude Code and other agents) unpack into %TEMP% on launch and never remove. Reported to reach 100+ GB.",
         "Re-extracted automatically the next time the CLI starts.";
     AGENT_LOGS: AiAgents, Safe, "AI agent logs & caches",
         "Debug logs, telemetry caches, shell snapshots and download caches of AI coding tools.",
@@ -72,8 +84,13 @@ catalog! {
         "Re-download with `npx playwright install`, or automatically on the next test run.";
 
     // ── Temp ───────────────────────────────────────────────────────────────────
+    #[cfg(unix)]
     TMP_STALE: Temp, Safe, "Temp item",
         "Leftover in a temp directory. Items untouched for 10+ days count as stale: the same policy systemd-tmpfiles uses to expire /tmp.",
+        "Nothing regenerates it. Make sure it is not something you still need.";
+    #[cfg(windows)]
+    TMP_STALE: Temp, Safe, "Temp item",
+        "Leftover in %TEMP%. Items untouched for 10+ days count as stale; Microsoft calls temp files older than a week safe to delete.",
         "Nothing regenerates it. Make sure it is not something you still need.";
     TMP_SMALL: Temp, Safe, "Small temp leftovers",
         "Many small files and folders (< 1 MB each) scattered in the temp dir. Untouched for 10+ days counts as stale.",
@@ -90,8 +107,13 @@ catalog! {
     DEV_TMP: Temp, Safe, "Dev tool temp",
         "Temporary caches of compilers, test runners and package managers (pytest, pip, node, go, cargo, ...).",
         "Recreated automatically by the tool.";
+    #[cfg(unix)]
     SYSTEM_TMP: Temp, Protected, "System & session files",
         "Sockets, locks and private dirs used by running services (X11, tmux, ssh-agent, systemd).",
+        "Never deleted by rustyclean.";
+    #[cfg(windows)]
+    SYSTEM_TMP: Temp, Protected, "System & session files",
+        "Locks and private folders of running programs.",
         "Never deleted by rustyclean.";
 
     // ── Project artifacts ──────────────────────────────────────────────────────
@@ -137,6 +159,23 @@ catalog! {
     MISC_OUTPUT: BuildArtifacts, Review, "Build output / vendored deps",
         "Generated outputs or vendored dependencies (zig-out, Pods, .terraform, Elixir deps, Expo, Flutter build).",
         "Regenerate with the project's build or install command.";
+    DOTNET_OBJ: BuildArtifacts, Safe, ".NET intermediate output",
+        "The obj/ folder next to a C#, F# or VB project: compiler intermediates and restore state.",
+        "Rebuilt by `dotnet build`.";
+    DOTNET_BIN: BuildArtifacts, Review, ".NET build output",
+        "The bin/ folder next to a C#, F# or VB project. It may hold a build you run from there, or its settings.",
+        "Rebuilt by `dotnet build`.";
+    ENGINE_CACHE: BuildArtifacts, Review, "Game engine cache",
+        "Import and build caches of Unity (Library) and Unreal Engine (Intermediate, DerivedDataCache) projects.",
+        "Rebuilt when the project is next opened, which can take an hour for a large one.";
+    #[cfg(windows)]
+    MSVC_BUILD: BuildArtifacts, Review, "Visual C++ build output",
+        "x64/, Debug/ or Release/ next to a Visual Studio C++ project or solution.",
+        "Rebuilt by the next build in Visual Studio or MSBuild.";
+    #[cfg(windows)]
+    VS_STATE: BuildArtifacts, Review, "Visual Studio workspace cache",
+        "The .vs/ folder next to a solution: IntelliSense databases and Copilot indexes, plus breakpoints and window layout.",
+        "Rebuilt when the solution is opened; breakpoints and open windows are lost.";
     NOTEBOOK_CKPT: BuildArtifacts, Review, "Jupyter checkpoints",
         "Autosave copies Jupyter keeps next to notebooks.",
         "Jupyter recreates them, but older checkpoint versions are lost.";
@@ -178,6 +217,9 @@ catalog! {
     JVM_DISTS: PackageCaches, Review, "Gradle dists & Maven repo",
         "Gradle wrapper distributions and the local Maven repository.",
         "Re-downloaded by the next build (can be slow).";
+    NUGET_PACKAGES: PackageCaches, Review, "NuGet package folder",
+        "Every NuGet package version any .NET project on this machine has used.",
+        "Re-downloaded by the next `dotnet restore`; equivalent to `dotnet nuget locals global-packages --clear`.";
     CONDA_PKGS: PackageCaches, Safe, "Conda package cache",
         "Downloaded tarballs and extracted packages of conda / mamba.",
         "Cleaned with `conda clean --all`; existing environments keep working.";
@@ -209,8 +251,13 @@ catalog! {
     ML_MODELS: MlModels, Caution, "ML model cache",
         "Downloaded model weights and datasets (Hugging Face, PyTorch hub, Whisper, Ollama, ...).",
         "Re-downloaded on next use, often many GB.";
+    #[cfg(unix)]
     APP_CACHE: AppCaches, Review, "Application cache",
         "Per the XDG spec ~/.cache holds non-essential data apps can rebuild, but some keep large downloads or state here.",
+        "Rebuilt by the app when needed.";
+    #[cfg(windows)]
+    APP_CACHE: AppCaches, Review, "Application cache",
+        "Cache folders hold data apps can rebuild, but some keep large downloads or state in them.",
         "Rebuilt by the app when needed.";
     GFX_CACHE: AppCaches, Safe, "Shader & font cache",
         "GPU shader caches, fontconfig and thumbnail caches.",
@@ -221,9 +268,88 @@ catalog! {
     BROWSER_CACHE: AppCaches, Safe, "Browser HTTP cache",
         "Disk cache of Chrome / Chromium / Firefox. Profiles, logins and history live elsewhere.",
         "Rebuilt while you browse.";
+    #[cfg(unix)]
     TRASH: AppCaches, Review, "Trash",
         "Files you moved to the desktop trash.",
         "Emptying the trash is permanent.";
+    #[cfg(windows)]
+    TRASH: AppCaches, Review, "Recycle Bin",
+        "Files you deleted in Explorer, on every drive.",
+        "Emptying the Recycle Bin is permanent. Done with Windows' own Clear-RecycleBin.";
+    #[cfg(windows)]
+    WEB_APP_CACHE: AppCaches, Safe, "App web cache",
+        "HTTP, compiled-script and GPU caches of apps built on Chromium (Electron, WebView2): VS Code, Discord, Slack, Teams, Notion, ... Settings, logins and messages live elsewhere.",
+        "Rebuilt while you use the app (its next start is a little slower).";
+    #[cfg(windows)]
+    WEB_OFFLINE: AppCaches, Review, "Offline web-app storage",
+        "Files that web apps stored through a service worker so that they load faster or work offline.",
+        "Downloaded again when you next open each site or app online.";
+    #[cfg(windows)]
+    APP_UPDATER: AppCaches, Safe, "Downloaded app updates",
+        "Installers that self-updating desktop apps (Electron, Squirrel) downloaded and keep after installing them.",
+        "Downloaded again with the app's next update.";
+    #[cfg(windows)]
+    STORE_APP_TEMP: AppCaches, Safe, "Store app temp files",
+        "TempState, INetCache and Temp folders of Microsoft Store apps: the places Windows itself treats as disposable.",
+        "Recreated by the app when needed.";
+    #[cfg(windows)]
+    LAUNCHER_CACHE: AppCaches, Safe, "Game launcher cache",
+        "Embedded-browser caches and logs of Steam, Epic Games, Battle.net and similar. Installed games and saves are not touched.",
+        "Rebuilt the next time the launcher runs.";
+    #[cfg(windows)]
+    IDE_CACHE: AppCaches, Safe, "IDE caches & indexes",
+        "Caches, indexes and logs of JetBrains IDEs and Android Studio. Settings and Local History are not touched.",
+        "Re-indexed when you next open each project (a few minutes for large ones).";
+    #[cfg(windows)]
+    MEDIA_CACHE: AppCaches, Review, "Media cache",
+        "Conformed audio, previews and streamed media kept by creative and music apps (Adobe, Spotify).",
+        "Rebuilt when a project is opened, or streamed again.";
+    #[cfg(any(windows, test))]
+    INSTALLER_TEMP: Temp, Safe, "Installer leftovers",
+        "Setup logs and unpacked installers (MSI, Inno Setup, NSIS, Visual C++ runtime, PyInstaller, browser updates) that were never cleaned up.",
+        "Not needed once the installation has finished.";
+
+    // ── Windows system ─────────────────────────────────────────────────────────
+    #[cfg(windows)]
+    CRASH_REPORTS: System, Safe, "Crash dumps & error reports",
+        "Memory snapshots and Windows Error Reporting files written when a program crashed.",
+        "Not regenerated. Only useful to debug that crash.";
+    #[cfg(windows)]
+    WIN_DUMPS: System, Review, "Blue-screen dumps",
+        "Kernel memory dumps (MEMORY.DMP, Minidump, LiveKernelReports) from system crashes and driver hangs.",
+        "Not regenerated. Keep them if you are still tracking down a blue screen.";
+    #[cfg(windows)]
+    WIN_UPDATE: System, Review, "Windows Update downloads",
+        "Update packages in SoftwareDistribution\\Download, kept after they are installed.",
+        "Windows downloads again whatever it still needs. Best done when no update is waiting for a restart.";
+    #[cfg(windows)]
+    WIN_DELIVERY: System, Safe, "Delivery Optimization cache",
+        "Update files kept to share with other PCs on your network. Also offered by Windows' own Disk Cleanup.",
+        "Refilled by later updates. Cleared with `Delete-DeliveryOptimizationCache`.";
+    #[cfg(windows)]
+    WIN_LOGS: System, Review, "Windows servicing logs",
+        "Old logs of Windows component servicing (Logs\\CBS). A failing update can make them grow by gigabytes.",
+        "New logs are written as needed. Keep them if you are debugging a failing update.";
+    #[cfg(windows)]
+    CHKDSK_FILES: System, Review, "Recovered file fragments",
+        "found.000 folders: pieces of files that chkdsk saved after a disk error, without their names.",
+        "Not regenerated. If you lost files in a crash, look through them first.";
+    #[cfg(windows)]
+    DRIVER_SETUP: System, Review, "Unpacked driver installers",
+        "Graphics driver packages that the NVIDIA and AMD installers unpack and leave behind.",
+        "Unpacked again by the next driver installation.";
+    #[cfg(windows)]
+    OLD_WINDOWS: System, Protected, "Previous Windows installation",
+        "The old Windows version kept after an upgrade so that you can go back. Windows removes it by itself after about 10 days.",
+        "Cannot be undone: you lose the option to go back.";
+    #[cfg(windows)]
+    HIBERNATION: System, Protected, "Hibernation file",
+        "hiberfil.sys holds the contents of memory for hibernation and Fast Startup.",
+        "Windows recreates it when hibernation is turned on again (powercfg /hibernate on).";
+    #[cfg(windows)]
+    VIRTUAL_DISK: System, Protected, "WSL / Docker virtual disk",
+        "A Linux distribution's or Docker's whole disk in one file. It grows as needed but never shrinks by itself, even after files inside it are deleted.",
+        "Compacting it is safe and keeps all data; deleting it destroys everything inside.";
 }
 
 #[cfg(test)]

@@ -5,7 +5,8 @@ use super::app::{App, Btn, CatSel, Hit, Mode, SortKey, Tally, Totals};
 use super::theme::{self, *};
 use crate::clean::Summary;
 use crate::fmtx;
-use crate::model::{Action, Category, Item, Safety};
+use crate::model::{Action, Category, Disk, Item, Safety};
+use crate::os;
 use crate::planner;
 use crate::scan::{PHASE_DONE, PHASE_PENDING, PHASE_RUNNING, PHASE_SKIPPED, PHASES};
 use ratatui::Frame;
@@ -175,6 +176,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             draw_result(f, app, area, &s);
         }
         Mode::Help => draw_help(f, app, area),
+        Mode::Disks => draw_disks(f, app, area),
     }
     draw_toast(f, app, area);
 }
@@ -195,6 +197,11 @@ fn draw_header(f: &mut Frame, app: &App, r: Rect) {
     let (x, _) =
         buf.set_stringn(x + 1, r.y, tagline, 12, Style::new().fg(ON_COLOR).bg(PURPLE).add_modifier(Modifier::BOLD));
 
+    let (x, _) = match disk_status(app) {
+        Some((text, color)) => buf.set_stringn(x, r.y, text, 30, bold(color).bg(BAR)),
+        None => (x, 0),
+    };
+
     // The status is right-aligned; the subtitle only gets the room left between.
     let status = header_status(app);
     let w = status.width() as u16;
@@ -208,6 +215,26 @@ fn draw_header(f: &mut Frame, app: &App, r: Rect) {
     if fits {
         buf.set_line(status_x, r.y, &status, w);
     }
+}
+
+/// Which disks are shown, and how full they are: ` C: 12.0 GB · D: 402 GB free `.
+fn disk_status(app: &App) -> Option<(String, Color)> {
+    if app.cfg.disks.is_empty() || app.disks.is_empty() || matches!(app.mode, Mode::Disks) {
+        return None;
+    }
+    let chosen: Vec<&Disk> = app.disks.iter().filter(|d| app.cfg.disks.contains(&d.root)).collect();
+    // A sum would hide that one of them is nearly full, but only a few fit.
+    let free = match chosen.len() {
+        0 => return None,
+        1..=3 => chosen.iter().map(|d| format!("{} {}", d.name(), fmtx::bytes(d.free))).collect::<Vec<_>>().join(" · "),
+        n => format!("{n} disks {}", fmtx::bytes(chosen.iter().map(|d| d.free).sum())),
+    };
+    let color = if chosen.iter().any(|d| nearly_full(d)) { REVIEW } else { SAFE };
+    Some((format!(" {free} free "), color))
+}
+
+fn nearly_full(d: &Disk) -> bool {
+    d.free < d.total / 10
 }
 
 /// Scan phases and counters while scanning, the totals once it is done.
@@ -379,7 +406,11 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, r: Rect) {
         let marker = if active { "▌" } else { " " };
         buf.set_string(inner.x, y, marker, st(ACCENT));
         buf.set_string(inner.x + 1, y, icon, st(color));
-        let size = if t.count > 0 { fmtx::bytes(t.bytes) } else { "—".into() };
+        let size = match (t.count, t.bytes) {
+            (0, _) => "—".into(),
+            (_, 0) if matches!(sel, CatSel::Cat(_)) => "locked".into(),
+            (_, bytes) => fmtx::bytes(bytes),
+        };
         let size_w = fmtx::width(&size) as u16;
         let label_w = inner.width.saturating_sub(size_w + 5) as usize;
         let label_style = if active { bold(BRIGHT) } else { st(FG) };
@@ -504,6 +535,8 @@ fn draw_list(f: &mut Frame, app: &mut App, r: Rect) {
             format!("{} Scanning… results stream in as they are measured", spinner(app))
         } else if !app.filter.is_empty() {
             format!("No matches for “{}”  ·  esc clears the filter", app.filter)
+        } else if app.scan_secs.is_none() {
+            "Choose a disk to start".to_string()
         } else if app.cat == CatSel::Top {
             "No SAFE items over 1 MB. Check the other categories.".to_string()
         } else {
@@ -642,6 +675,7 @@ fn draw_details(f: &mut Frame, app: &App, r: Rect) {
 
     let mut lines: Vec<Line> = Vec::new();
     let action = match &it.action {
+        _ if !it.selectable() => "will not be touched".to_string(),
         Action::Delete => "deletes files".to_string(),
         a => a.describe(),
     };
@@ -710,6 +744,12 @@ fn draw_footer(f: &mut Frame, app: &mut App, r: Rect, t: &Totals) {
     x = button(f, app, x, y, limit, &plan, Hit::Btn(Btn::Plan), kind);
     let rescan_kind = if app.scanning() { Kind::Disabled } else { Kind::Normal };
     x = button(f, app, x, y, limit, "⟳ Rescan r", Hit::Btn(Btn::Rescan), rescan_kind);
+    if !app.disks.is_empty() {
+        x = button(f, app, x, y, limit, "◫ Disks v", Hit::Btn(Btn::Disks), Kind::Normal);
+    }
+    if os::can_elevate() {
+        x = button(f, app, x, y, limit, "⇧ Run as admin u", Hit::Btn(Btn::Admin), Kind::Normal);
+    }
     x = button(f, app, x, y, limit, "? Help", Hit::Btn(Btn::Help), Kind::Normal);
     x = button(f, app, x, y, limit, "Quit q", Hit::Btn(Btn::Quit), Kind::Normal);
 
@@ -770,6 +810,93 @@ fn dialog(f: &mut Frame, area: Rect, w: u16, h: u16, title: &str, color: Color) 
     let inner = block.inner(r);
     f.render_widget(block, r);
     (r, inner.inner(ratatui::layout::Margin::new(2, 1)))
+}
+
+fn draw_disks(f: &mut Frame, app: &mut App, area: Rect) {
+    let n = app.disks.len();
+    // Three rows per disk with a gap, two without when space is short.
+    let room = usize::from(area.height.saturating_sub(2 + 4 + 2 + 4));
+    let step = if n * 3 <= room { 3 } else { 2 };
+    let shown = (room / step).clamp(1, n.max(1));
+    let h = (shown * step + 2 + 4 + 4) as u16;
+    let (_, inner) = dialog(f, area, 84, h, "Choose a disk to scan", ACCENT);
+    let intro = "Scanning only looks. Nothing is deleted until you select items and confirm.";
+    f.buffer_mut().set_stringn(inner.x, inner.y, intro, inner.width as usize, st(DIM));
+
+    // Scroll so that the highlighted disk is visible.
+    let first = (app.disk_cursor + 1).saturating_sub(shown);
+    for (i, d) in app.disks.clone().iter().enumerate().skip(first).take(shown) {
+        let y = inner.y + 2 + ((i - first) * step) as u16;
+        let r = Rect::new(inner.x, y, inner.width, 2);
+        if r.bottom() + 3 > inner.bottom() {
+            break;
+        }
+        draw_disk(f, d, r, i == app.disk_cursor, app.hovered(r));
+        app.hits.push((r, Hit::Disk(i)));
+    }
+
+    let by = inner.bottom().saturating_sub(3);
+    let first_choice = app.scan.is_none() && app.scan_secs.is_none();
+    let (label, hit) = if first_choice { ("Quit q", Btn::Quit) } else { ("Cancel esc", Btn::Cancel) };
+    big_button(f, app, Rect::new(inner.x, by, 13, 3), label, Hit::Btn(hit), Kind::Normal, BAR);
+    if os::can_elevate() {
+        let r = Rect::new(inner.x + 15, by, 19, 3);
+        big_button(f, app, r, "⇧ Run as admin u", Hit::Btn(Btn::Admin), Kind::Normal, BAR);
+    }
+    let go = app.disks.get(app.disk_cursor).map_or("Scan ⏎".into(), |d| format!("Scan {} ⏎", d.name()));
+    let go_w = (fmtx::width(&go) as u16 + 4).max(14);
+    let go_x = inner.right().saturating_sub(go_w);
+    big_button(f, app, Rect::new(go_x, by, go_w, 3), &go, Hit::Btn(Btn::ScanDisk), Kind::Primary, BAR);
+    if n > 1 {
+        let r = Rect::new(go_x.saturating_sub(17), by, 15, 3);
+        big_button(f, app, r, "All disks a", Hit::Btn(Btn::AllDisks), Kind::Normal, BAR);
+    }
+}
+
+fn draw_disk(f: &mut Frame, d: &Disk, r: Rect, active: bool, hov: bool) {
+    let bg = if active {
+        SEL
+    } else if hov {
+        HOVER
+    } else {
+        BAR
+    };
+    let buf = f.buffer_mut();
+    buf.set_style(r, Style::new().bg(bg));
+    if active {
+        buf.set_string(r.x, r.y, "▌", st(ACCENT));
+        buf.set_string(r.x, r.y + 1, "▌", st(ACCENT));
+    }
+    let mut name = vec![Span::styled(fmtx::pad_right(&d.name(), 5), bold(BRIGHT))];
+    let label = match (d.label.as_str(), d.system) {
+        ("", true) => "Windows",
+        ("", false) => "Local disk",
+        (l, _) => l,
+    };
+    name.push(Span::styled(label.to_string(), st(FG)));
+    let what: Vec<&str> =
+        [d.fs.as_str(), if d.system { "Windows is here" } else { "" }, if d.removable { "removable" } else { "" }]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+    name.push(Span::styled(format!("  {}", what.join(" · ")), st(DIM)));
+    buf.set_line(r.x + 2, r.y, &Line::from(name), r.width.saturating_sub(3));
+
+    let color = if nearly_full(d) { CAUTION } else { ACCENT };
+    let text = format!("{} free of {}", fmtx::bytes(d.free), fmtx::bytes(d.total));
+    let text_w = fmtx::width(&text) as u16;
+    let bar_w = r.width.saturating_sub(2 + 5 + 2 + 24);
+    let full = (d.used() as f64 / d.total.max(1) as f64 * f64::from(bar_w)).round() as u16;
+    let full = full.min(bar_w);
+    let x = r.x + 7;
+    buf.set_string(x, r.y + 1, "█".repeat(full as usize), st(blend(color, bg, 0.8)));
+    buf.set_string(x + full, r.y + 1, "█".repeat((bar_w - full) as usize), st(BTN));
+    buf.set_string(
+        r.right().saturating_sub(text_w + 1),
+        r.y + 1,
+        &text,
+        if nearly_full(d) { bold(color) } else { st(FG) },
+    );
 }
 
 fn draw_plan(f: &mut Frame, app: &mut App, area: Rect, armed: bool) {
@@ -969,6 +1096,16 @@ fn draw_result(f: &mut Frame, app: &mut App, area: Rect, s: &Summary) {
             lines.push(Line::from(Span::styled(format!("…and {} more", s.failures.len() - 5), st(DIM))));
         }
     }
+    let free: Vec<String> = app
+        .disks
+        .iter()
+        .filter(|d| !s.dry_run && app.cfg.covers(&d.root))
+        .map(|d| format!("{} {}", d.name(), fmtx::bytes(d.free)))
+        .collect();
+    if !free.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![Span::styled("Free now ", st(DIM)), Span::styled(free.join("  ·  "), bold(FG))]));
+    }
     if let Some(p) = &s.log_path {
         lines.push(Line::raw(""));
         lines.push(Line::from(vec![
@@ -1005,7 +1142,7 @@ fn draw_result(f: &mut Frame, app: &mut App, area: Rect, s: &Summary) {
 }
 
 fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
-    let keys: &[(&str, &str)] = &[
+    let mut keys = vec![
         ("↑ ↓  j k", "move"),
         ("PgUp PgDn", "page"),
         ("← →  Tab", "switch category"),
@@ -1018,11 +1155,17 @@ fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
         ("⏎  d", "review the plan, then clean"),
         ("D", "toggle dry-run"),
         ("r  F5", "rescan"),
-        ("q", "quit"),
     ];
+    if !app.disks.is_empty() {
+        keys.push(("v", "choose another disk"));
+    }
+    if os::can_elevate() {
+        keys.push(("u", "run as administrator, to clean Windows' own leftovers"));
+    }
+    keys.push(("q", "quit"));
     let mut lines: Vec<Line> = vec![Line::from(Span::styled("Keyboard", bold(ACCENT)))];
     for (k, v) in keys {
-        lines.push(Line::from(vec![Span::styled(fmtx::pad_right(k, 13), bold(BRIGHT)), Span::styled(*v, st(FG))]));
+        lines.push(Line::from(vec![Span::styled(fmtx::pad_right(k, 13), bold(BRIGHT)), Span::styled(v, st(FG))]));
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled("Mouse", bold(ACCENT))));

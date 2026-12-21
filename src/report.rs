@@ -4,6 +4,7 @@ use crate::clean::{self, Job};
 use crate::config::ScanConfig;
 use crate::fmtx;
 use crate::model::{Action, Category, Item, Safety};
+use crate::os;
 use crate::planner;
 use crate::scan;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -13,6 +14,9 @@ use std::sync::Arc;
 struct Paint(bool);
 
 impl Paint {
+    fn stdout() -> Self {
+        Paint(io::stdout().is_terminal() && os::ansi_colors())
+    }
     fn c(&self, code: &str, s: &str) -> String {
         if self.0 { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
     }
@@ -96,7 +100,7 @@ pub fn scan(cfg: ScanConfig, json: bool, limit: usize) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let p = Paint(io::stdout().is_terminal());
+    let p = Paint::stdout();
     println!();
     println!("  {}  measured {} files in {:.2}s", p.c("1;36", "rustyclean"), fmtx::count(files), secs);
     println!();
@@ -135,10 +139,14 @@ pub fn scan(cfg: ScanConfig, json: bool, limit: usize) -> ExitCode {
 }
 
 pub fn rules() -> ExitCode {
-    let p = Paint(io::stdout().is_terminal());
+    let p = Paint::stdout();
     for c in Category::ALL {
+        let rules: Vec<_> = crate::rules::ALL_RULES.iter().filter(|r| r.category == c).collect();
+        if rules.is_empty() {
+            continue;
+        }
         println!("\n{} {}", c.icon(), p.c("1;36", c.label()));
-        for r in crate::rules::ALL_RULES.iter().filter(|r| r.category == c) {
+        for r in rules {
             println!("  {}  {}", p.safety(r.safety), p.c("1", r.label));
             println!("            {}", r.why);
             println!("            {}", p.c("2", &format!("↺ {}", r.regen)));
@@ -149,7 +157,7 @@ pub fn rules() -> ExitCode {
 }
 
 pub fn clean(cfg: &ScanConfig, yes: bool, include_review: bool, dry_run: bool) -> ExitCode {
-    let p = Paint(io::stdout().is_terminal());
+    let p = Paint::stdout();
     eprintln!("scanning…");
     let (items, secs, files) = scan::run_blocking(Arc::new(cfg.clone()));
     let picked: Vec<Item> = sorted(items)

@@ -5,7 +5,8 @@ name: Release
 #   git tag -a v0.1.0 -m "rustyclean 0.1.0" && git push origin v0.1.0
 #
 # The tag must match `version` in Cargo.toml. Each target is tested and built
-# as a static (musl) binary on its own architecture; the archives, their
+# on its own system as one self-contained file: static (musl) binaries for
+# Linux, and an .exe with the C runtime built in for Windows. The files, their
 # SHA-256 sums and the CHANGELOG.md section for the version become the release.
 # Asset names carry no version, so .../releases/latest/download/<asset> always
 # points at the newest build.
@@ -30,9 +31,16 @@ jobs:
             runner: ubuntu-24.04
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     env:
       TARGET: ${{ matrix.target }}
+      # Runs on any Windows, without the Visual C++ redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
 
@@ -57,15 +65,27 @@ jobs:
       - name: Package
         run: |
           name="rustyclean-$TARGET"
+          docs=(README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE)
           mkdir "$name"
-          cp "target/$TARGET/release/rustyclean" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/rustyclean.exe" "${docs[@]}" "$name/"
+            7z a "$name.zip" "$name"
+            cp "target/$TARGET/release/rustyclean.exe" "$name.exe"
+            files=("$name.zip" "$name.exe")
+          else
+            cp "target/$TARGET/release/rustyclean" "${docs[@]}" "$name/"
+            tar -czf "$name.tar.gz" "$name"
+            files=("$name.tar.gz")
+          fi
+          for f in "${files[@]}"; do sha256sum "$f" > "$f.sha256"; done
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: rustyclean-*.tar.gz*
+          path: |
+            rustyclean-*.tar.gz*
+            rustyclean-*.zip*
+            rustyclean-*.exe*
           if-no-files-found: error
 
   publish:
@@ -98,7 +118,10 @@ jobs:
 
           ## Install
 
-          Static Linux binaries for x86_64 and aarch64, with no runtime dependencies:
+          **Windows** (10 or 11, x86_64): download \`rustyclean-x86_64-pc-windows-msvc.exe\` below and run it.
+          Nothing to install. It is not code-signed, so SmartScreen may ask first (*More info → Run anyway*).
+
+          **Linux**: static binaries for x86_64 and aarch64, with no runtime dependencies:
 
           \`\`\`sh
           target=\$(uname -m)-unknown-linux-musl

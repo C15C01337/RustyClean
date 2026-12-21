@@ -49,6 +49,7 @@ pub fn category(c: Category) -> Color {
         Category::Docker => rgb(0x2ac3de),
         Category::MlModels => rgb(0xf7768e),
         Category::AppCaches => rgb(0xa9b1d6),
+        Category::System => rgb(0x89ddff),
     }
 }
 

@@ -32,6 +32,10 @@ pub mod mk {
     pub const PY_LOCK: u32 = 1 << 22;
     pub const ENV_YML: u32 = 1 << 23;
     pub const CONDA_BASE: u32 = 1 << 24;
+    pub const DOTNET: u32 = 1 << 25;
+    pub const VISUAL_STUDIO: u32 = 1 << 26;
+    pub const UNITY: u32 = 1 << 27;
+    pub const UNREAL: u32 = 1 << 28;
 
     pub const PROJECT: u32 = PACKAGE_JSON
         | CARGO_TOML
@@ -48,7 +52,11 @@ pub mod mk {
         | ZIG
         | REQUIREMENTS
         | PIPFILE
-        | PY_LOCK;
+        | PY_LOCK
+        | DOTNET
+        | VISUAL_STUDIO
+        | UNITY
+        | UNREAL;
     pub const PY_REPRO: u32 = REQUIREMENTS | PYPROJECT | SETUP_PY | PIPFILE | PY_LOCK;
     pub const PY_PROJECT: u32 = PYPROJECT | SETUP_PY;
 }
@@ -80,6 +88,10 @@ pub fn marker_of(name: &str) -> u32 {
         n if n.starts_with("requirements") && n.ends_with(".txt") => mk::REQUIREMENTS,
         n if n.ends_with(".cabal") => mk::CABAL,
         n if n.ends_with(".tf") => mk::TERRAFORM,
+        "ProjectSettings" => mk::UNITY,
+        n if [".csproj", ".fsproj", ".vbproj"].iter().any(|e| n.ends_with(e)) => mk::DOTNET,
+        n if [".sln", ".slnx", ".vcxproj"].iter().any(|e| n.ends_with(e)) => mk::VISUAL_STUDIO,
+        n if n.ends_with(".uproject") => mk::UNREAL,
         _ => 0,
     }
 }
@@ -154,6 +166,14 @@ pub fn project_child(name: &str, parent: u32) -> Option<ChildMatch> {
         ".expo" if has(mk::PACKAGE_JSON) => single(&MISC_OUTPUT),
         n if n.starts_with("cmake-build-") => single(&MISC_BUILD),
         ".ipynb_checkpoints" => grouped(&NOTEBOOK_CKPT),
+        "obj" if has(mk::DOTNET) => single(&DOTNET_OBJ),
+        "bin" if has(mk::DOTNET) => single(&DOTNET_BIN),
+        "Library" if has(mk::UNITY) => single(&ENGINE_CACHE),
+        "Intermediate" | "DerivedDataCache" if has(mk::UNREAL) => single(&ENGINE_CACHE),
+        #[cfg(windows)]
+        ".vs" if has(mk::VISUAL_STUDIO) => single(&VS_STATE),
+        #[cfg(windows)]
+        "x64" | "Debug" | "Release" if has(mk::VISUAL_STUDIO) => single(&MSVC_BUILD),
         _ => return None,
     };
     Some(hit)
@@ -162,6 +182,8 @@ pub fn project_child(name: &str, parent: u32) -> Option<ChildMatch> {
 /// Is this directory name never worth descending into during the project walk?
 pub fn walk_ignored(name: &str) -> bool {
     matches!(name, ".git" | ".hg" | ".svn" | ".jj" | ".bzr")
+        // Program data and system folders, when a whole drive is searched.
+        || cfg!(windows) && matches!(name, "AppData" | "$Recycle.Bin" | "System Volume Information")
 }
 
 #[cfg(test)]
@@ -181,6 +203,11 @@ mod tests {
         assert_eq!(project_child("dist", js).unwrap().rule.id, "JS_OUTPUT");
         assert_eq!(project_child(".next", js).unwrap().rule.id, "JS_BUILD_CACHE");
         assert!(project_child(".next", 0).is_none());
+        assert_eq!(project_child("obj", mk::DOTNET).unwrap().rule.id, "DOTNET_OBJ");
+        assert!(project_child("obj", js).is_none() && project_child("bin", mk::GIT).is_none());
+        assert_eq!(project_child("Library", mk::UNITY).unwrap().rule.id, "ENGINE_CACHE");
+        assert!(project_child("Library", 0).is_none(), "macOS-style or plain Library folders are left alone");
+        assert_eq!(project_child("Intermediate", mk::UNREAL).unwrap().rule.id, "ENGINE_CACHE");
     }
 
     #[test]
@@ -191,5 +218,7 @@ mod tests {
         assert!(content_rule(mk::ARGS_GN).is_none());
         assert_eq!(content_rule(mk::ARGS_GN | mk::BUILD_NINJA).unwrap().id, "GN_BUILD");
         assert_eq!(marker_of("requirements-dev.txt"), mk::REQUIREMENTS);
+        assert_eq!(marker_of("App.csproj"), mk::DOTNET);
+        assert_eq!(marker_of("Game.uproject"), mk::UNREAL);
     }
 }

@@ -1,10 +1,18 @@
-//! Classifying the top-level entries of temp directories (`/tmp`, `/var/tmp`).
+//! Classifying the top-level entries of temp directories (`/tmp`, `/var/tmp`,
+//! `%TEMP%`).
 
 use super::catalog::*;
 use crate::fmtx::{DAY, HOUR};
 use crate::model::Rule;
-use std::fs::FileType;
-use std::os::unix::fs::FileTypeExt;
+
+/// What a temp entry is on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TmpKind {
+    File,
+    Dir,
+    /// Socket, pipe or device.
+    Special,
+}
 
 #[derive(Debug)]
 pub struct TmpMatch {
@@ -17,7 +25,7 @@ pub struct TmpMatch {
 #[derive(Debug)]
 pub enum TmpClass {
     Match(TmpMatch),
-    /// `/tmp/claude-<uid>`: list each child separately.
+    /// `/tmp/claude-<uid>` or `%TEMP%\claude`: list each child separately.
     ClaudeRoot,
     Protected(&'static str),
     Generic,
@@ -59,15 +67,17 @@ const PROTECTED_PREFIX: &[(&str, &str)] = &[
 ];
 
 /// Classify a top-level entry of a temp directory by name and type.
-pub fn classify_tmp(name: &str, ft: &FileType) -> TmpClass {
-    if ft.is_socket() || ft.is_fifo() || ft.is_block_device() || ft.is_char_device() {
+pub fn classify_tmp(name: &str, kind: TmpKind) -> TmpClass {
+    let is_dir = kind == TmpKind::Dir;
+    if kind == TmpKind::Special {
         return TmpClass::Protected("socket or pipe of a running program");
     }
     if PROTECTED_EXACT.contains(&name) {
         return TmpClass::Protected("session socket directory");
     }
     for (p, why) in PROTECTED_PREFIX {
-        if name.starts_with(p) {
+        // Those are Unix session files; on Windows "screenshots" is just a folder.
+        if !cfg!(windows) && name.starts_with(p) {
             return TmpClass::Protected(why);
         }
     }
@@ -78,12 +88,16 @@ pub fn classify_tmp(name: &str, ft: &FileType) -> TmpClass {
         return TmpClass::Protected("X server lock");
     }
 
-    if ft.is_dir() && is_claude_root(name) {
+    if is_dir && (is_claude_root(name) || cfg!(windows) && name == "claude") {
         return TmpClass::ClaudeRoot;
     }
     // Bun-compiled CLIs unpack embedded native modules as hidden .so / .node files.
-    if name.starts_with('.') && (name.ends_with(".so") || name.ends_with(".node")) && !ft.is_dir() {
+    if name.starts_with('.') && (name.ends_with(".so") || name.ends_with(".node")) && !is_dir {
         return m(&NATIVE_LIBS, "Extracted native libraries", true, HOUR);
+    }
+    #[cfg(windows)]
+    if let Some(found) = windows_tmp(name, is_dir) {
+        return found;
     }
     if let Some((rule, label)) = browser_tmp(name) {
         return m(rule, label, true, 6 * HOUR);
@@ -101,8 +115,15 @@ fn is_claude_root(name: &str) -> bool {
     name.strip_prefix("claude-").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// `-home-me-projects-app` (Claude Code's project slug) back to `/home/me/projects/app`.
+/// `-home-me-projects-app` (Claude Code's project slug) back to `/home/me/projects/app`,
+/// and `C--Users-me-app` to `C:\Users\me\app`.
 pub fn claude_slug_to_path(slug: &str) -> Option<String> {
+    if let Some((drive, rest)) = slug.split_once("--")
+        && drive.len() == 1
+        && drive.as_bytes()[0].is_ascii_alphabetic()
+    {
+        return Some(format!("{}:\\{}", drive.to_ascii_uppercase(), rest.replace('-', "\\")));
+    }
     slug.starts_with('-').then(|| slug.replace('-', "/"))
 }
 
@@ -119,6 +140,10 @@ pub fn claude_special(name: &str) -> Option<&'static str> {
 /// The `mkdtemp()` stem of a name: `acme-test-fixtures-5dnYoK` → `acme-test-fixtures-*`,
 /// `tmp5egxblwu` → `tmp*`. None when the name does not end in a random-looking token.
 pub fn temp_stem(name: &str) -> Option<String> {
+    #[cfg(windows)]
+    if let Some(stem) = windows_stem(name) {
+        return Some(stem);
+    }
     let rest = name.strip_prefix("tmp").filter(|r| r.len() == 8);
     if let Some(r) = rest
         && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -199,6 +224,90 @@ fn dev_tmp(name: &str) -> Option<&'static str> {
         ("ccache-tmp", "ccache temp"),
     ];
     TABLE.iter().find(|(p, _)| name.starts_with(p)).map(|(_, l)| *l)
+}
+
+/// Installers and updaters that leave things in `%TEMP%`, by name prefix.
+#[cfg(any(windows, test))]
+const WINDOWS_SETUP: &[(&str, &str)] = &[
+    ("dd_", "Visual Studio / VC++ setup logs"),
+    ("_MEI", "PyInstaller unpacked programs"),
+    ("chrome_BITS_", "Browser update leftovers"),
+    ("chrome_chrome_BITS_", "Browser update leftovers"),
+    ("msedge_", "Browser update leftovers"),
+    ("msedgeedge_BITS_", "Browser update leftovers"),
+    ("edge_BITS_", "Browser update leftovers"),
+    ("7zS", "7-Zip self-extracting installers"),
+    ("WinGet", "winget downloads"),
+    ("chocolatey", "Chocolatey downloads"),
+    ("vcredist", "Visual Studio / VC++ setup logs"),
+];
+
+/// Developer tools that only leave temp files under these names on Windows.
+#[cfg(any(windows, test))]
+const WINDOWS_DEV: &[(&str, &str)] = &[
+    ("NuGetScratch", "NuGet scratch"),
+    ("VBCSCompiler", "C# compiler server temp"),
+    ("MSBuildTemp", "MSBuild temp"),
+    ("Roslyn", "Roslyn temp"),
+    ("dotnet-", ".NET CLI temp"),
+];
+
+/// Names that only turn up in a Windows temp directory.
+#[cfg(any(windows, test))]
+fn windows_tmp(name: &str, is_dir: bool) -> Option<TmpClass> {
+    let lower = name.to_ascii_lowercase();
+    if name == "Low" && is_dir {
+        return Some(TmpClass::Protected("temp folder of sandboxed programs"));
+    }
+    // napi-rs and Bun: `a1b2c3d4.node`, `.789127d3a1b2c3d4-00000000.node`.
+    if !is_dir && (lower.ends_with(".node") || name.starts_with('.') && lower.ends_with(".dll")) {
+        return Some(m(&NATIVE_LIBS, "Extracted native libraries", true, HOUR));
+    }
+    if name.starts_with("wvm-") && is_dir {
+        return Some(m(&AI_TMP, "Claude Cowork VM leftovers", true, DAY));
+    }
+    if name.starts_with("tmpclaude-") {
+        return Some(m(&AI_TMP, "Claude Code temp files", true, DAY));
+    }
+    let known = |table: &[(&str, &'static str)]| table.iter().find(|(p, _)| name.starts_with(p)).map(|(_, l)| *l);
+    if let Some(label) = known(WINDOWS_SETUP) {
+        return Some(m(&INSTALLER_TEMP, label, true, DAY));
+    }
+    if let Some(label) = known(WINDOWS_DEV) {
+        return Some(m(&DEV_TMP, label, true, HOUR));
+    }
+    // `MSI1a2b3.LOG`; Inno Setup `is-AB12C.tmp`; NSIS `nsu4F3A.tmp`.
+    let label = if lower.starts_with("msi") && lower.ends_with(".log") {
+        "Windows Installer logs"
+    } else if lower.starts_with("is-") && lower.ends_with(".tmp") {
+        "Inno Setup leftovers"
+    } else if lower.starts_with("ns") && lower.ends_with(".tmp") && (7..=12).contains(&lower.len()) {
+        "NSIS installer leftovers"
+    } else {
+        return None;
+    };
+    Some(m(&INSTALLER_TEMP, label, true, DAY))
+}
+
+/// Windows' own patterns for generated temp names: a GUID, with or without an
+/// extension (`{…}.tmp`), and `GetTempFileName` (`tmpA1B2.tmp`).
+#[cfg(any(windows, test))]
+fn windows_stem(name: &str) -> Option<String> {
+    let bare = name.trim_start_matches('{');
+    let (id, rest) = bare.split_at_checked(36)?;
+    let guid = id.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    });
+    let rest = rest.trim_start_matches('}');
+    if guid && (rest.is_empty() || rest.starts_with(['.', '-', '_'])) {
+        return Some(if rest.is_empty() {
+            "GUID-named temp files".into()
+        } else {
+            format!("GUID-named *{rest} files")
+        });
+    }
+    None
 }
 
 /// Map a temp entry to the AI coding tool that likely created it.
@@ -289,45 +398,59 @@ pub fn signature<'a>(names: impl IntoIterator<Item = &'a str>) -> Signature {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::path::Path;
-
-    fn ft_of(path: &Path) -> FileType {
-        fs::symlink_metadata(path).unwrap().file_type()
-    }
 
     #[test]
     fn classifies_temp_entries() {
-        let dir = std::env::temp_dir().join(format!("rc-rules-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let d = ft_of(&dir);
-        let f_path = dir.join("f");
-        fs::write(&f_path, b"x").unwrap();
-        let f = ft_of(&f_path);
-
-        assert!(matches!(classify_tmp("claude-1000", &d), TmpClass::ClaudeRoot));
-        assert!(matches!(classify_tmp("systemd-private-abc", &d), TmpClass::Protected(_)));
-        assert!(matches!(classify_tmp("uv-3ea2.lock", &f), TmpClass::Protected(_)));
-        assert!(matches!(classify_tmp(".X11-unix", &d), TmpClass::Protected(_)));
-        match classify_tmp(".9adb5bfde3f7edc7-00000000.so", &f) {
-            TmpClass::Match(m) => assert_eq!(m.rule.id, "NATIVE_LIBS"),
-            other => panic!("{other:?}"),
-        }
-        match classify_tmp("org.chromium.Chromium.Ab12Cd", &d) {
-            TmpClass::Match(m) => assert_eq!(m.rule.id, "BROWSER_PROFILE"),
-            other => panic!("{other:?}"),
-        }
-        match classify_tmp("pytest-of-me", &d) {
-            TmpClass::Match(m) => assert_eq!(m.rule.id, "DEV_TMP"),
-            other => panic!("{other:?}"),
-        }
-        match classify_tmp(".everysphere_sbx_bh_121750", &d) {
+        use TmpKind::{Dir, File, Special};
+        let rule = |name: &str, kind| match classify_tmp(name, kind) {
+            TmpClass::Match(m) => m.rule.id,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert!(matches!(classify_tmp("claude-1000", Dir), TmpClass::ClaudeRoot));
+        assert!(matches!(classify_tmp("anything", Special), TmpClass::Protected(_)));
+        assert!(matches!(classify_tmp("uv-3ea2.lock", File), TmpClass::Protected(_)));
+        assert!(matches!(classify_tmp(".X11-unix", Dir), TmpClass::Protected(_)));
+        assert_eq!(rule(".9adb5bfde3f7edc7-00000000.so", File), "NATIVE_LIBS");
+        assert_eq!(rule("org.chromium.Chromium.Ab12Cd", Dir), "BROWSER_PROFILE");
+        assert_eq!(rule("pytest-of-me", Dir), "DEV_TMP");
+        match classify_tmp(".everysphere_sbx_bh_121750", Dir) {
             TmpClass::Match(m) => assert_eq!(m.label, "Cursor temp files"),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(classify_tmp("notes.patch", &f), TmpClass::Generic));
-        assert!(matches!(classify_tmp("pip-build-tracker-x", &d), TmpClass::Match(_)));
-        fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(classify_tmp("notes.patch", File), TmpClass::Generic));
+        assert!(matches!(classify_tmp("pip-build-tracker-x", Dir), TmpClass::Match(_)));
+        #[cfg(unix)]
+        assert!(matches!(classify_tmp("systemd-private-abc", Dir), TmpClass::Protected(_)));
+        #[cfg(windows)]
+        {
+            assert!(matches!(classify_tmp("claude", Dir), TmpClass::ClaudeRoot));
+            assert!(matches!(classify_tmp("screenshots", Dir), TmpClass::Generic));
+        }
+    }
+
+    #[test]
+    fn windows_temp_names() {
+        let label = |name: &str, dir| match windows_tmp(name, dir) {
+            Some(TmpClass::Match(m)) => Some(m.label),
+            _ => None,
+        };
+        // The names Claude Code issues #23095 and #24274 report.
+        assert_eq!(label(".789127d3a1b2c3d4-00000000.node", false).as_deref(), Some("Extracted native libraries"));
+        assert_eq!(label("a1b2c3d4.node", false).as_deref(), Some("Extracted native libraries"));
+        assert_eq!(label("wvm-jtAa05", true).as_deref(), Some("Claude Cowork VM leftovers"));
+        assert_eq!(label("MSI1a2b3.LOG", false).as_deref(), Some("Windows Installer logs"));
+        assert_eq!(label("is-AB12C.tmp", true).as_deref(), Some("Inno Setup leftovers"));
+        assert_eq!(label("nsu4F3A.tmp", true).as_deref(), Some("NSIS installer leftovers"));
+        assert_eq!(label("_MEI123442", true).as_deref(), Some("PyInstaller unpacked programs"));
+        assert!(matches!(windows_tmp("Low", true), Some(TmpClass::Protected(_))));
+        for mine in ["report.docx", "node", "my.dll", "island.tmp.txt", "nsfw-long-folder-name.tmp"] {
+            assert!(windows_tmp(mine, false).is_none(), "{mine}");
+        }
+
+        assert_eq!(windows_stem("0349a4e5-df38-49c6-834f-108940ec3630.tmp").as_deref(), Some("GUID-named *.tmp files"));
+        assert_eq!(windows_stem("{E8466B01-7772-4F76-AF72-283D492E7BC7}").as_deref(), Some("GUID-named temp files"));
+        assert!(windows_stem("0349a4e5-notes.txt").is_none());
+        assert!(windows_stem("0349a4e5-df38-49c6-834f-108940ec3630x").is_none());
     }
 
     #[test]
@@ -355,6 +478,7 @@ mod tests {
     #[test]
     fn claude_slugs() {
         assert_eq!(claude_slug_to_path("-home-u-app").as_deref(), Some("/home/u/app"));
+        assert_eq!(claude_slug_to_path("C--Users-me-app").as_deref(), Some(r"C:\Users\me\app"));
         assert_eq!(claude_slug_to_path("s"), None);
         assert_eq!(claude_special("s"), Some("session scratchpads"));
     }

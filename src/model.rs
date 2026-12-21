@@ -1,7 +1,5 @@
 //! Core data types shared by the scanner, planner, cleaner and UI.
 
-use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -16,10 +14,12 @@ pub enum Category {
     Docker,
     MlModels,
     AppCaches,
+    /// Windows' own leftovers: update downloads, crash dumps, old installs.
+    System,
 }
 
 impl Category {
-    pub const ALL: [Category; 10] = [
+    pub const ALL: [Category; 11] = [
         Category::AiAgents,
         Category::Browser,
         Category::Temp,
@@ -30,6 +30,7 @@ impl Category {
         Category::Docker,
         Category::MlModels,
         Category::AppCaches,
+        Category::System,
     ];
 
     pub fn label(self) -> &'static str {
@@ -44,6 +45,7 @@ impl Category {
             Category::Docker => "Docker",
             Category::MlModels => "ML Models",
             Category::AppCaches => "App Caches",
+            Category::System => "Windows System",
         }
     }
 
@@ -59,6 +61,7 @@ impl Category {
             Category::Docker => "◈",
             Category::MlModels => "●",
             Category::AppCaches => "▣",
+            Category::System => "◆",
         }
     }
 
@@ -74,6 +77,7 @@ impl Category {
             Category::Docker => "docker",
             Category::MlModels => "ml-models",
             Category::AppCaches => "app-caches",
+            Category::System => "system",
         }
     }
 }
@@ -87,7 +91,7 @@ pub enum Safety {
     Review,
     /// Expensive or impossible to get back (history, models, volumes).
     Caution,
-    /// In use, owned by someone else, or a system file. Never deleted.
+    /// In use, not yours, or something only the system may remove. Never deleted.
     Protected,
 }
 
@@ -108,6 +112,38 @@ impl Safety {
             Safety::Caution => 0.12,
             Safety::Protected => 0.0,
         }
+    }
+}
+
+/// A disk (volume) the user can choose to scan. Only Windows lists these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disk {
+    /// `C:\`
+    pub root: PathBuf,
+    /// The name the user gave it; may be empty.
+    pub label: String,
+    /// `NTFS`, `exFAT`, …
+    pub fs: String,
+    pub total: u64,
+    pub free: u64,
+    pub removable: bool,
+    /// Windows is installed on it.
+    pub system: bool,
+}
+
+impl Disk {
+    /// `C:`
+    pub fn name(&self) -> String {
+        self.root.to_string_lossy().trim_end_matches(['\\', '/']).to_string()
+    }
+
+    /// `C`, in upper case.
+    pub fn letter(&self) -> Option<char> {
+        self.name().chars().next().map(|c| c.to_ascii_uppercase())
+    }
+
+    pub fn used(&self) -> u64 {
+        self.total.saturating_sub(self.free)
     }
 }
 
@@ -139,7 +175,11 @@ impl Action {
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| program.clone());
-                format!("run `{} {}`", prog, args.join(" "))
+                // For PowerShell, what it is told to do; not how it is started.
+                match args.iter().position(|a| a == "-Command").and_then(|i| args.get(i + 1)) {
+                    Some(script) => format!("run `{}`", script.rsplit("; ").next().unwrap_or(script)),
+                    None => format!("run `{} {}`", prog, args.join(" ")),
+                }
             }
         }
     }
@@ -148,7 +188,7 @@ impl Action {
 /// Disk usage summary of a file tree.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Measure {
-    /// Allocated bytes on disk (st_blocks * 512, hard links shared out).
+    /// Allocated bytes on disk, with hard links shared out.
     pub bytes: u64,
     pub files: u64,
     /// Newest mtime anywhere in the tree (unix seconds, 0 = unknown).
@@ -161,23 +201,6 @@ pub struct Measure {
 }
 
 impl Measure {
-    #[inline]
-    pub fn add_meta(&mut self, md: &Metadata) {
-        let alloc = md.blocks().saturating_mul(512);
-        if md.is_dir() {
-            self.bytes += alloc;
-        } else {
-            self.files += 1;
-            let links = md.nlink().max(1);
-            // A hard-linked file is only freed when every link goes; share it out.
-            self.bytes += if links > 1 { alloc / links } else { alloc };
-            if md.file_type().is_file() {
-                self.accessed = self.accessed.max(md.atime());
-            }
-        }
-        self.newest = self.newest.max(md.mtime());
-    }
-
     #[inline]
     pub fn merge(mut self, o: Measure) -> Measure {
         self.bytes += o.bytes;
@@ -196,8 +219,13 @@ pub struct Candidate {
     /// Display name (or group label when `group` is set).
     pub name: String,
     pub path: PathBuf,
+    /// The folder it is used together with, if any (an app's profile, for its
+    /// caches): while a program holds anything in there, this is in use too.
+    pub scope: Option<PathBuf>,
     pub m: Measure,
     pub owner: Option<u32>,
+    /// Why the system would refuse to delete it, if that is known up front.
+    pub blocked: Option<String>,
     pub safety: Safety,
     pub notes: Vec<String>,
     pub action: Action,
@@ -222,8 +250,10 @@ impl Candidate {
             rule,
             name: name.into(),
             path: path.into(),
+            scope: None,
             m: Measure::default(),
             owner: None,
+            blocked: None,
             safety: rule.safety,
             notes: Vec::new(),
             action: Action::Delete,
@@ -241,6 +271,12 @@ impl Candidate {
         self
     }
 
+    #[cfg(any(windows, test))]
+    pub fn used_with(mut self, scope: impl Into<PathBuf>) -> Self {
+        self.scope = Some(scope.into());
+        self
+    }
+
     pub fn recent(mut self, secs: i64, hint: &'static str) -> Self {
         self.recent_secs = secs;
         self.recent_hint = hint;
@@ -250,6 +286,12 @@ impl Candidate {
     pub fn used_within(mut self, secs: i64) -> Self {
         self.use_secs = secs;
         self
+    }
+
+    /// Mark it LOCKED, with the reason first in the notes.
+    pub fn lock(&mut self, why: impl Into<String>) {
+        self.safety = Safety::Protected;
+        self.notes.insert(0, why.into());
     }
 
     pub fn downgrade(&mut self, to: Safety, note: impl Into<String>) {
@@ -264,6 +306,8 @@ impl Candidate {
 pub struct Entry {
     pub path: PathBuf,
     pub bytes: u64,
+    /// See [`Candidate::scope`].
+    pub scope: Option<PathBuf>,
 }
 
 /// One row in the UI: a single path, or a group of similar paths.

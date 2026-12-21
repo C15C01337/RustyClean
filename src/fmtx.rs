@@ -1,7 +1,7 @@
 //! Small formatting helpers: sizes, ages, counts, paths.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -11,6 +11,11 @@ pub const DAY: i64 = 86_400;
 
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// A file time as unix seconds (0 = unknown).
+pub fn unix(t: std::io::Result<SystemTime>) -> i64 {
+    t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// `14.0 GB`, `512 MB`, `1.23 GB`, `880 B`.
@@ -96,7 +101,7 @@ pub fn tilde(p: &Path, home: &Path) -> String {
         if rest.as_os_str().is_empty() {
             return "~".into();
         }
-        return format!("~/{}", rest.display());
+        return format!("~{MAIN_SEPARATOR}{}", rest.display());
     }
     p.display().to_string()
 }
@@ -206,7 +211,7 @@ mod tests {
     #[test]
     fn tilde_paths() {
         let home = Path::new("/home/u");
-        assert_eq!(tilde(Path::new("/home/u/.cache/pip"), home), "~/.cache/pip");
+        assert_eq!(tilde(&home.join("code"), home), if cfg!(windows) { "~\\code" } else { "~/code" });
         assert_eq!(tilde(Path::new("/tmp/x"), home), "/tmp/x");
     }
 }

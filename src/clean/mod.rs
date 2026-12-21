@@ -3,21 +3,21 @@
 //! delete and an append-only history log.
 //!
 //! * [`guard`]   refuses anything outside the scanned roots or too important
-//! * [`remove`]  deletes through directory handles, never following symlinks
 //! * [`history`] writes the private `history.jsonl` log
+//!
+//! The deletion itself is [`os::remove_path`]: through directory handles, never
+//! following links.
 
 mod guard;
 mod history;
-mod remove;
 
 pub use guard::Guard;
 pub use history::history_path;
-pub use remove::remove_path;
 
 use crate::config::ScanConfig;
 use crate::inuse::InUse;
-use crate::model::{Action, Item};
-use crate::scan;
+use crate::model::{Action, Entry, Item};
+use crate::os;
 use rayon::prelude::*;
 use std::fs;
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ pub struct Job {
     pub id: usize,
     pub name: String,
     pub rule_id: &'static str,
-    pub paths: Vec<(PathBuf, u64)>,
+    pub paths: Vec<Entry>,
     pub action: Action,
     pub bytes: u64,
     pub files: u64,
@@ -47,7 +47,7 @@ impl Job {
             id: it.id,
             name: it.name.clone(),
             rule_id: it.rule.id,
-            paths: it.entries.iter().map(|e| (e.path.clone(), e.bytes)).collect(),
+            paths: it.entries.clone(),
             action: it.action.clone(),
             bytes: it.bytes,
             files: it.files,
@@ -145,24 +145,9 @@ pub fn run_blocking(jobs: Vec<Job>, cfg: &ScanConfig, dry_run: bool) -> (Vec<Job
     (results, Summary::default())
 }
 
-/// Deletion holds one directory handle per level of each tree in flight; make
-/// sure a deep tree on a many-core machine does not run out of descriptors.
-fn raise_fd_limit() {
-    use rustix::process::{Resource, getrlimit, setrlimit};
-    const WANT: u64 = 65_536;
-    let mut lim = getrlimit(Resource::Nofile);
-    if let (Some(cur), Some(max)) = (lim.current, lim.maximum) {
-        let target = max.min(WANT);
-        if cur < target {
-            lim.current = Some(target);
-            let _ = setrlimit(Resource::Nofile, lim);
-        }
-    }
-}
-
 fn execute(run: Run, prog: &CleanProgress, tx: &Sender<CleanEvent>) {
     let t0 = Instant::now();
-    raise_fd_limit();
+    os::raise_handle_limit();
     // Re-check what is in use *now*: things may have started since the scan.
     let inuse = InUse::snapshot(&run.roots);
     let log = if run.dry_run { None } else { history::open(&run.log_path) };
@@ -248,12 +233,12 @@ fn run_command(job: &Job, dry_run: bool) -> JobResult {
 fn run_delete(job: &Job, guard: &Guard, inuse: &InUse, dry_run: bool, prog: &CleanProgress) -> JobResult {
     let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let freed = AtomicU64::new(0);
-    job.paths.par_iter().for_each(|(path, bytes)| {
+    job.paths.par_iter().for_each(|Entry { path, bytes, scope }| {
         let fail = |e: String| errors.lock().unwrap().push(format!("{}: {e}", path.display()));
         if let Err(e) = guard.check(path) {
             return fail(e);
         }
-        if let Some((pid, comm)) = inuse.holder(path) {
+        if let Some((pid, comm)) = inuse.holder(scope.as_ref().unwrap_or(path)) {
             return fail(format!("now in use by {comm} (pid {pid})"));
         }
         if fs::symlink_metadata(path).is_err() {
@@ -263,13 +248,13 @@ fn run_delete(job: &Job, guard: &Guard, inuse: &InUse, dry_run: bool, prog: &Cle
             freed.fetch_add(*bytes, Relaxed);
             return;
         }
-        match remove_path(path, prog) {
+        match os::remove_path(path, prog) {
             Ok(()) => {
                 freed.fetch_add(*bytes, Relaxed);
             }
             Err(e) => {
                 // Count what did go away.
-                let left = scan::measure(path, None).bytes;
+                let left = os::measure(path, false, None).bytes;
                 freed.fetch_add(bytes.saturating_sub(left), Relaxed);
                 fail(e.to_string());
             }
@@ -295,22 +280,14 @@ pub(crate) mod tests {
 
     /// A fresh, canonical scratch directory for one test.
     pub(crate) fn sandbox(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("rc-clean-{tag}-{}", std::process::id()));
+        let d = os::canonical(&std::env::temp_dir()).unwrap().join(format!("rc-clean-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
     }
 
     pub(crate) fn cfg_for(root: &Path) -> ScanConfig {
-        ScanConfig {
-            home: root.join("home"),
-            cache_dir: root.join("home/.cache"),
-            tmp_roots: vec![root.join("tmp")],
-            project_roots: vec![root.join("home")],
-            docker: false,
-            threads: 4,
-            uid: 1000,
-        }
+        ScanConfig::for_test(&root.join("home"), &root.join("tmp"))
     }
 
     #[test]
@@ -325,7 +302,7 @@ pub(crate) mod tests {
             id: 1,
             name: "old-build".into(),
             rule_id: "TMP_STALE",
-            paths: vec![(target.clone(), 8192)],
+            paths: vec![Entry { path: target.clone(), bytes: 8192, scope: None }],
             action: Action::Delete,
             bytes: 8192,
             files: 1,
@@ -351,7 +328,7 @@ pub(crate) mod tests {
             id: 7,
             name: "bad rule".into(),
             rule_id: "TEST",
-            paths: vec![(root.join("home/.ssh/sockets"), 1)],
+            paths: vec![Entry { path: root.join("home/.ssh/sockets"), bytes: 1, scope: None }],
             action: Action::Delete,
             bytes: 1,
             files: 1,

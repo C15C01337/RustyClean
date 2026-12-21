@@ -9,7 +9,7 @@ use crate::inuse::InUse;
 use crate::model::{Candidate, Entry, Item, Safety};
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::OnceLock;
 
 pub struct Ctx<'a> {
@@ -50,16 +50,18 @@ pub fn adjust(c: &mut Candidate, ctx: &Ctx) {
     {
         let who = user_name(owner);
         if ctx.uid != 0 {
-            c.safety = Safety::Protected;
-            c.notes.insert(0, format!("owned by {who}: you cannot delete it"));
+            c.lock(format!("owned by {who}: you cannot delete it"));
             return;
         }
         // Root can delete it, but another user's data is never a one-click SAFE pick.
         c.downgrade(Safety::Review, format!("owned by {who}, not root: check before deleting someone else's files"));
     }
-    if let Some((pid, comm)) = ctx.inuse.holder(&c.path) {
-        c.safety = Safety::Protected;
-        c.notes.insert(0, format!("in use by {comm} (pid {pid})"));
+    if let Some((pid, comm)) = ctx.inuse.holder(c.scope.as_ref().unwrap_or(&c.path)) {
+        c.lock(format!("in use by {comm} (pid {pid})"));
+        return;
+    }
+    if let Some(why) = c.blocked.take() {
+        c.lock(why);
         return;
     }
     if c.safety == Safety::Safe && c.recent_secs > 0 && c.m.newest > 0 {
@@ -155,7 +157,10 @@ pub fn build(id: usize, mut cands: Vec<Candidate>, ctx: &Ctx) -> Item {
         (None, _) => {
             let ps: Vec<&Path> = cands.iter().map(|c| c.path.as_path()).collect();
             common_parent(&ps)
-                .map(|p| format!("{}/ ({} entries)", fmtx::tilde(&p, ctx.home).trim_end_matches('/'), n))
+                .map(|p| {
+                    let dir = fmtx::tilde(&p, ctx.home);
+                    format!("{}{MAIN_SEPARATOR} ({n} entries)", dir.trim_end_matches(MAIN_SEPARATOR))
+                })
                 .unwrap_or_default()
         }
     };
@@ -166,7 +171,10 @@ pub fn build(id: usize, mut cands: Vec<Candidate>, ctx: &Ctx) -> Item {
         rule: first.rule,
         name,
         location,
-        entries: cands.iter().map(|c| Entry { path: c.path.clone(), bytes: c.m.bytes }).collect(),
+        entries: cands
+            .iter()
+            .map(|c| Entry { path: c.path.clone(), bytes: c.m.bytes, scope: c.scope.clone() })
+            .collect(),
         bytes,
         files,
         newest,
@@ -219,11 +227,24 @@ mod tests {
         assert_eq!(held.safety, Safety::Protected);
         assert!(held.notes[0].contains("chrome"));
 
+        // A sibling of what is held is in use as well when they belong together.
+        let mut together = cand("/tmp/a/cache", 10, 10 * DAY).used_with("/tmp/a");
+        adjust(&mut together, &ctx(&inuse));
+        assert_eq!(together.safety, Safety::Protected);
+        let mut apart = cand("/tmp/a/cache", 10, 10 * DAY);
+        adjust(&mut apart, &ctx(&inuse));
+        assert_eq!(apart.safety, Safety::Safe);
+
         let mut foreign = cand("/tmp/z", 10, 10 * DAY);
         foreign.owner = Some(0);
         adjust(&mut foreign, &ctx(&inuse));
         assert_eq!(foreign.safety, Safety::Protected);
         assert!(foreign.notes[0].contains("root"));
+
+        let mut refused = cand("/tmp/y", 10, 10 * DAY);
+        refused.blocked = Some("access denied".into());
+        adjust(&mut refused, &ctx(&inuse));
+        assert_eq!((refused.safety, refused.notes[0].as_str()), (Safety::Protected, "access denied"));
     }
 
     #[test]
@@ -250,7 +271,7 @@ mod tests {
         assert_eq!(item.files, 6);
         assert_eq!(item.entries[0].path, PathBuf::from("/tmp/b"));
         assert_eq!(item.name, "Headless browser profiles · 2 entries");
-        assert_eq!(item.location, "/tmp/ (2 entries)");
+        assert_eq!(item.location, format!("/tmp{MAIN_SEPARATOR} (2 entries)"));
     }
 
     #[test]

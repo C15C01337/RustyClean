@@ -14,10 +14,12 @@ data end, square at the baseline, and a 2px surface gap between touching marks.
 from pathlib import Path
 
 # ── DATA ────────────────────────────────────────────────────────────────────
-RULES_BY_SAFETY = [("SAFE", 38), ("REVIEW", 17), ("CAUTION", 4), ("LOCKED", 1)]
+# The Windows build; the Linux build has the same rules without WINDOWS_ONLY of them.
+WINDOWS_ONLY = 20
+RULES_BY_SAFETY = [("SAFE", 47), ("REVIEW", 29), ("CAUTION", 4), ("LOCKED", 4)]
 RULES_BY_CATEGORY = [
-    ("Package caches", 16), ("Build artifacts", 11), ("AI agents", 8), ("Temp files", 7),
-    ("App caches", 5), ("Browser automation", 4), ("Docker", 4), ("Virtual envs", 3),
+    ("Package caches", 17), ("Build artifacts", 16), ("App caches", 12), ("Windows system", 10),
+    ("AI agents", 8), ("Temp files", 8), ("Browser automation", 4), ("Docker", 4), ("Virtual envs", 3),
     ("node_modules", 1), ("ML models", 1),
 ]
 # scripts/bench/scan.py, --no-docker, median of 3 (Ryzen 7 5800H, 16 threads, WSL2, ext4)
@@ -69,7 +71,7 @@ def svg(h, title, body):
 def rules_chart():
     total = sum(n for _, n in RULES_BY_SAFETY)
     body = [text(28, 40, f"{total} detection rules", 18, TEXT, 700),
-            text(28, 62, "Every item rustyclean finds is matched by one of them; each carries a safety level, "
+            text(28, 62, f"{total - WINDOWS_ONLY} on Linux, {WINDOWS_ONLY} more on Windows. Each one carries a safety level, "
                  "a reason and how it comes back.", 13)]
     # Tall segmented bar: one whole, parts read at a glance. 2px surface gap between segments.
     x0, y0, bw, bh, gap = 28, 84, W - 56, 24, 2

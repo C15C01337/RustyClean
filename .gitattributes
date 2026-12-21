@@ -1,0 +1,3 @@
+# The same bytes on every system: scripts and the release workflow read these
+# files, and a Windows checkout would otherwise end every line with CRLF.
+* text=auto eol=lf

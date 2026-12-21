@@ -14,9 +14,10 @@ flowchart LR
         H[caches]
         P[projects]
         D[docker]
+        W["windows<br/>(on Windows)"]
     end
     R["rules<br/>catalog + matchers"] -.-> SCAN
-    U["inuse<br/>/proc snapshot"] -.-> PL
+    U["inuse<br/>open files snapshot"] -.-> PL
     SCAN -->|Candidate| PL["planner<br/>adjust · group · score"]
     PL -->|Item, streamed| UI["ui / report"]
     UI -->|Job| CL["clean<br/>guard · remove · commands"]
@@ -24,7 +25,8 @@ flowchart LR
     CL --> LOG[(history.jsonl)]
 ```
 
-The binary is one crate with no `unsafe` code. The scanner and the cleaner each run on a background
+The binary is one crate for Linux and Windows. Everything that depends on the system is behind one interface in
+[`src/os`](#platform-layer-os), the only place with `unsafe` code (on Windows; there is none on Linux). The scanner and the cleaner each run on a background
 thread with their own rayon pool. Each talks to the front end (the TUI or the headless report) through an
 `mpsc` channel plus a shared struct of atomic progress counters. Neither front end blocks on the other
 threads: the TUI polls the channel between frames.
@@ -33,9 +35,9 @@ threads: the TUI polls the channel between frames.
 
 | Type | What it is |
 |---|---|
-| `Rule` | A static description of one kind of disposable data: id, label, `Category`, default `Safety`, *why* it can go and *how it comes back*. All 60 live in `rules/catalog.rs`. |
-| `Candidate` | One path the scanner found: its rule, `Measure`, owner, current safety, notes, `Action`, recency windows and an optional group key. |
-| `Measure` | Allocated bytes (`st_blocks × 512`, hard links shared out), file count, newest mtime, newest file atime, unreadable-entry count. |
+| `Rule` | A static description of one kind of disposable data: id, label, `Category`, default `Safety`, *why* it can go and *how it comes back*. All of them live in `rules/catalog.rs`. |
+| `Candidate` | One path the scanner found: its rule, `Measure`, owner, current safety, notes, `scope` (the folder it is used together with), `Action`, recency windows and an optional group key. |
+| `Measure` | Allocated bytes (`st_blocks × 512` or `AllocationSize`, hard links shared out), file count, newest mtime, newest file atime, unreadable-entry count. |
 | `Item` | What the UI shows: one or more candidates merged, with entries sorted largest first, a safety level, notes and a priority score. |
 | `Action` | `Delete`, or `Command { program, args }` for tools that must clean themselves (`docker … prune`, `conda clean`). |
 | `Safety` | `Safe < Review < Caution < Protected`. Ordered, so `Candidate::downgrade` can only move towards *more* careful. |
@@ -49,7 +51,25 @@ runs:
 - `--tmp` refuses `/`, top-level system directories, anything inside `/usr`, `/etc`, `/proc`, … and
   `$HOME` or its parents, because every entry directly inside a temp root is a candidate;
 - `threads` defaults to 2 × cores, clamped to 2..=128;
-- `uid` is the effective uid (`rustix::process::geteuid`).
+- `uid` is the effective uid (`rustix::process::geteuid`); unused on Windows.
+
+On Windows, `--disk` picks the disks and `on_disks()` narrows an existing configuration to some of them, which is
+what the disk picker does. `windirs.rs` finds the special folders (`AppData`, `ProgramData`, …) and which system
+trees are protected. With `--home` the scan is a closed scope: it never looks at the real profile or system.
+
+## Platform layer (`os/`)
+
+`os/linux` and `os/windows` offer the same functions, and `os/mod.rs` picks one at compile time. The rest of the
+code has no system calls, and compares paths only through `os::fold` / `os::key` (which ignore case on Windows).
+
+| Function | Linux | Windows |
+|---|---|---|
+| `measure` | `read_dir` + `lstat` | `GetFileInformationByHandleEx(FileFullDirectoryInfo)`: 64 KB of entries per call with size and times included, so files are not opened one by one |
+| `remove_path` | `openat` / `unlinkat`, `O_NOFOLLOW` | `NtCreateFile` relative to the parent's handle, reparse points opened as themselves, POSIX delete with a classic fallback |
+| `open_paths` | `/proc/<pid>/{cwd,exe,fd,maps}` | The system handle table, module snapshots and each process's working directory. Name lookups run on helper threads with a watchdog, because one query on a busy pipe can hang. |
+| `delete_blocker` | nothing (ownership decides) | Opens the item for deletion and closes it again: tells in advance what Windows would refuse |
+| `disks` | none | Fixed and removable disks with label, file system and free space |
+| `restart_elevated` | none | `ShellExecuteW` with `runas` |
 
 ## Rules (`rules/`)
 
@@ -64,7 +84,7 @@ The matchers are pure functions over names, so they are cheap to unit-test:
 | `home.rs` | `HOME_TARGETS` (fixed paths relative to `$HOME`), `CACHE_CHILDREN` (folders in `~/.cache`), conda bases and editor-server builds, plus the top-level home folders the project walk skips. |
 | `project.rs` | `marker_of` turns file names into bit flags (`mk::CARGO_TOML`, …). `project_child` decides whether a subfolder is disposable *given its parent's markers*, so `target/` counts as Cargo output only next to a `Cargo.toml`. `content_rule` recognises a directory by what it contains (a venv by `pyvenv.cfg`). |
 
-## Scanning (`scan.rs`)
+## Scanning (`scan/`)
 
 `scan::start` spawns a thread that builds a rayon pool, takes one `InUse` snapshot, and runs four phases
 inside a `rayon::scope`:
@@ -74,7 +94,16 @@ inside a `rayon::scope`:
 | temp | Lists each temp root once, counts `mkdtemp` stems, then classifies entries in parallel. Small unrecognised entries fold into one "small leftovers" item; large unrecognised ones are REVIEW. |
 | caches | Checks `HOME_TARGETS`, every child of `~/.cache`, conda bases (cleaned with `conda clean` only when the binary is owned by the user) and editor-server builds other than the newest. |
 | projects | A parallel directory walk from the project roots (default `$HOME`). At the top of home it skips dot-directories and a few large tool folders (`snap`, conda installs, Android). It never descends into a match, stops at depth 48 and never enters a conda installation (the caches phase owns those). |
+| windows | Windows only (`scan/windows.rs`): leftovers of Windows itself, driver installers, `found.NNN`, the Recycle Bin of each disk, and advice for virtual disks and `hiberfil.sys`. |
 | docker | Asks the `docker` CLI (`docker system df`, 8-second timeout) for reclaimable images, build cache, containers and volumes. Skipped with `--no-docker` or when the daemon is unavailable. |
+
+On Windows, *caches* also expands `WINDOWS_TARGETS` and looks through `AppData` for the `Local State` file that every
+Chromium-based program has. The caches next to it are offered; everything else there is the user's data.
+*projects* walks every chosen disk. It skips Windows, programs and games (`drive_skip`), never enters a folder that
+looks like an installed program, and marks finds outside the profile, code folders and git repositories as REVIEW.
+
+Listing open files takes a moment on Windows, so the in-use snapshot has its own thread. Items measured before it
+is ready are parked, and none is shown before it was checked.
 
 `measure` sums a tree in parallel, stays on one filesystem (`st_dev`) and counts unreadable entries
 instead of failing.
@@ -89,7 +118,8 @@ the scan is still running.
 `adjust` applies the downgrades, in this order:
 
 1. owned by another user: LOCKED for a normal user; REVIEW at most for root;
-2. held by a running process (cwd, exe, open fd or mapping, from the `InUse` snapshot): LOCKED;
+2. held by a running process (cwd, exe, open fd or mapping, from the `InUse` snapshot): LOCKED. With a `scope`, anything held in
+   that folder counts, so all caches of a running app are LOCKED together;
 3. modified within the candidate's `recent_secs`: SAFE becomes REVIEW;
 4. read within its `use_secs` (file atimes): SAFE becomes REVIEW.
 
@@ -102,8 +132,7 @@ by score: big, safe and old first.
 
 ## In-use detection (`inuse.rs`)
 
-`InUse::snapshot(roots)` reads `/proc/<pid>/{cwd,exe,fd/*,maps}` for every process it may inspect, in
-parallel. It keeps only paths under the scan roots, as a sorted vector. `holder(path)` reports a process
+`InUse::snapshot(roots)` asks `os::open_paths` what every process it may inspect holds. It keeps only paths under the scan roots, as a sorted vector. `holder(path)` reports a process
 using that path or anything below it. The snapshot is taken once per scan and again right before cleaning.
 
 ## Cleaning (`clean/`)
@@ -137,9 +166,12 @@ It refuses a path that:
 - is outside the scan roots;
 - has a symlinked parent;
 - is `/`, `$HOME` or one of its parents, `~/.cache`, a scan root, or a protected directory (`~/.config`, `~/.cargo`, …);
-- is inside a credential store (`~/.ssh`, `~/.gnupg`, `~/.aws`, …).
+- is inside a credential store (`~/.ssh`, `~/.gnupg`, `~/.aws`, …);
+- on Windows: is inside a system tree (`C:\Windows`, `C:\Program Files`, `C:\ProgramData`, …) other than the places in
+  `rules::system_places`, in another user's profile, or a data folder such as `Local Storage` under `AppData`.
 
-**Remover** (`remove.rs`): race-free deletion built on `rustix`.
+**Remover** (`os/linux/remove.rs`): race-free deletion built on `rustix`. `os/windows/remove.rs` follows the same steps with
+Windows handles.
 
 - `remove_path` opens the parent and confirms through `/proc/self/fd/N` that it is still the canonical
   path the guard checked.
@@ -148,11 +180,13 @@ It refuses a path that:
 - An entry that changed type after listing is unlinked, never followed.
 - Read-only directories are made writable with `fchmod`. Unreadable ones the user owns are opened
   `O_PATH`, `chmod`-ed through `/proc/self/fd`, and reopened.
+- On Windows, a file that is still open is skipped and reported, and the rest is removed.
 - The top `PAR_DEPTH` (4) levels are deleted in parallel and deeper levels sequentially, so open
   handles stay bounded.
 
 **History** (`history.rs`): JSON lines at `$XDG_STATE_HOME/rustyclean/history.jsonl` (default
-`~/.local/state/…`). The directory is created `0700` and the file `0600`.
+`~/.local/state/…`). The directory is created `0700` and the file `0600`. On Windows it is in
+`%LOCALAPPDATA%\RustyClean`, which only the user, administrators and the system can read.
 
 ## Front ends
 
@@ -165,7 +199,7 @@ text output passes through `fmtx::printable`, so file names cannot carry termina
 | File | Role |
 |---|---|
 | `mod.rs` | Terminal setup and teardown (including after a panic). The event loop redraws on input or background progress, every 50 ms while busy and every 250 ms when idle, and drains queued mouse motion before redrawing. |
-| `app.rs` | All state: items, selection, filters, sort, mode (`Normal`, `Plan`, `Cleaning`, `Result`, `Help`), plus key and mouse handling. `poll_bg` drains the scan and clean channels. |
+| `app.rs` | All state: items, selection, filters, sort, mode (`Normal`, `Disks`, `Plan`, `Cleaning`, `Result`, `Help`), plus key and mouse handling. `poll_bg` drains the scan and clean channels. |
 | `draw.rs` | Pure rendering. Every clickable thing registers `(Rect, Hit)` in `app.hits` as it is drawn, and mouse events are resolved against the hits of the last frame, topmost first. When a dialog is open only its own hits count (`modal_hits_from`). |
 | `theme.rs` | Colours per safety level and category. Colour is never the only signal: every chip also has a text label. |
 | `snapshot.rs` | Test-only: a synthetic dataset, and a renderer that turns a `TestBackend` buffer into the SVG screenshots used in the README. |
@@ -181,6 +215,8 @@ terminal width.
 | UI | `ui::snapshot` | Renders every screen from synthetic data. The test checks that no path outside the fake home `/home/dev` appears. |
 | End-to-end | `tests/cli.rs` | Runs the built binary against a fixture home and temp dir (`--home`, `--tmp`, `--no-docker`, XDG variables cleared), including symlink escapes, root validation and escape injection |
 
+The Windows tests also cover junctions swapped in as parents or targets, files that are open, and hard links.
+
 No test touches the real home, `/tmp` itself, or Docker.
 
 ## Design decisions
@@ -193,4 +229,6 @@ No test touches the real home, `/tmp` itself, or Docker.
   screen before the walk finishes.
 - **Two independent safety layers.** Rules decide what is offered; the guard decides what may be removed.
   A wrong rule should still be stopped by the guard.
-- **No `unsafe`, no new crates for syscalls.** `rustix` was already a dependency through crossterm.
+- **`unsafe` stays in one place.** Linux needs none: `rustix` was already a dependency through crossterm. Windows has no
+  safe wrapper for these calls, so `os/windows` uses `windows-sys` (also in the tree already) and is the only module
+  where `unsafe` compiles. Every block says why it is sound.

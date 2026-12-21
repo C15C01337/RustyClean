@@ -7,15 +7,17 @@ mod snapshot;
 pub mod theme;
 
 use crate::config::ScanConfig;
-use app::App;
+use crate::os;
+use app::{App, Mode};
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::SetTitle;
 use std::io::{self, stdout};
 use std::time::Duration;
 
 pub fn run(cfg: ScanConfig, dry_run: bool) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
-    execute!(stdout(), EnableMouseCapture)?;
+    execute!(stdout(), EnableMouseCapture, SetTitle("RustyClean"))?;
     // ratatui's panic hook restores the screen; also give the mouse back.
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -23,8 +25,15 @@ pub fn run(cfg: ScanConfig, dry_run: bool) -> io::Result<()> {
         prev(info);
     }));
 
+    let ask = cfg.ask_disk;
     let mut app = App::new(cfg, dry_run);
-    app.start_scan();
+    // With `--home` the scope is that folder, and there is no disk to choose.
+    app.disks = if app.cfg.disks.is_empty() { Vec::new() } else { os::disks() };
+    app.open_disks();
+    if !ask || app.disks.is_empty() {
+        app.mode = Mode::Normal;
+        app.start_scan();
+    }
     let result = event_loop(&mut terminal, &mut app);
 
     let _ = execute!(stdout(), DisableMouseCapture);

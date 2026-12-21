@@ -35,6 +35,8 @@ pub static HOME_TARGETS: &[Target] = &[
     t(".m2/repository", &JVM_DISTS, "Maven local repository"),
     t(".ccache", &COMPILER_CACHE, "ccache"),
     t(".gem/specs", &OTHER_PKG_CACHE, "RubyGems specs cache"),
+    t(".nuget/packages", &NUGET_PACKAGES, "NuGet packages"),
+    t(".local/share/NuGet/http-cache", &OTHER_PKG_CACHE, "NuGet HTTP cache"),
     // Claude Code
     t(".claude/debug", &AGENT_LOGS, "Claude Code debug logs"),
     t(".claude/shell-snapshots", &AGENT_LOGS, "Claude Code shell snapshots"),
@@ -153,6 +155,9 @@ pub fn cache_child(name: &str) -> Option<(&'static Rule, &'static str)> {
 pub static CONDA_BASES: &[&str] =
     &["miniconda3", "anaconda3", "miniforge3", "mambaforge", "miniforge", "micromamba", ".conda"];
 
+/// The conda program inside such an install.
+pub const CONDA_PROGRAM: &str = if cfg!(windows) { "Scripts/conda.exe" } else { "bin/conda" };
+
 /// Editor remote-server install dirs: every build except the newest is stale.
 pub static EDITOR_BINS: &[(&str, &str)] = &[
     (".cursor-server/bin", "Cursor"),
@@ -173,9 +178,16 @@ pub static HOME_SKIP_TOP: &[&str] = &[
     "micromamba",
     "Android",
     "AndroidStudioProjects-cache",
+    #[cfg(windows)]
+    "AppData",
+    #[cfg(windows)]
+    "scoop",
+    #[cfg(windows)]
+    "VirtualBox VMs",
 ];
 
 /// Absolute dirs the project walk never enters (when a root like / is given).
+#[cfg(unix)]
 pub static SYSTEM_SKIP: &[&str] = &[
     "/proc",
     "/sys",

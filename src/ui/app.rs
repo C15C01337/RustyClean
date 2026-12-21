@@ -3,7 +3,8 @@
 use crate::clean::{self, CleanEvent, CleanHandle, Job, JobResult, Summary};
 use crate::config::ScanConfig;
 use crate::fmtx;
-use crate::model::{Category, Item, Safety};
+use crate::model::{Category, Disk, Item, Safety};
+use crate::os;
 use crate::scan::{self, ScanEvent, ScanHandle};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -76,6 +77,13 @@ pub enum Btn {
     Cancel,
     Execute,
     Close,
+    /// Open the disk picker.
+    Disks,
+    /// In the picker: scan the highlighted disk / all of them.
+    ScanDisk,
+    AllDisks,
+    /// Start again with administrator rights.
+    Admin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,11 +93,16 @@ pub enum Hit {
     Row(usize),
     Check(usize),
     Sort(SortKey),
+    Disk(usize),
 }
 
 pub enum Mode {
     Normal,
-    Plan { armed: bool },
+    /// Choosing which disk to scan (Windows).
+    Disks,
+    Plan {
+        armed: bool,
+    },
     Cleaning,
     Result(Summary),
     Help,
@@ -138,6 +151,10 @@ pub struct App {
     pub editing: bool,
     pub dry_run: bool,
     pub mode: Mode,
+    /// Disks to choose from; empty where there is no such choice.
+    pub disks: Vec<Disk>,
+    pub detect_disks: fn() -> Vec<Disk>,
+    pub disk_cursor: usize,
 
     pub scan: Option<ScanHandle>,
     pub scan_secs: Option<f64>,
@@ -179,6 +196,9 @@ impl App {
             editing: false,
             dry_run,
             mode: Mode::Normal,
+            disks: Vec::new(),
+            detect_disks: os::disks,
+            disk_cursor: 0,
             scan: None,
             scan_secs: None,
             scan_files: 0,
@@ -215,6 +235,72 @@ impl App {
         self.scan_secs = None;
         self.dirty = true;
         self.scan = Some(scan::start(self.cfg.clone()));
+    }
+
+    /// Offer the disks, with their current free space.
+    pub fn open_disks(&mut self) {
+        if self.disks.is_empty() || self.clean.is_some() {
+            return;
+        }
+        self.refresh_disks();
+        self.mode = Mode::Disks;
+    }
+
+    /// Look again: free space changes, and USB disks come and go.
+    fn refresh_disks(&mut self) {
+        if self.disks.is_empty() {
+            return; // there is no choice of disks here (Linux, `--home`)
+        }
+        let now = (self.detect_disks)();
+        if !now.is_empty() {
+            self.disks = now;
+        }
+        self.disk_cursor = self.disk_cursor.min(self.disks.len().saturating_sub(1));
+    }
+
+    /// Scan one disk, or all of them, instead of whatever is being shown.
+    fn scan_disks(&mut self, only: Option<usize>) {
+        let chosen: Vec<_> = match only {
+            Some(i) => self.disks.get(i).into_iter().map(|d| d.root.clone()).collect(),
+            None => self.disks.iter().map(|d| d.root.clone()).collect(),
+        };
+        if chosen.is_empty() {
+            return;
+        }
+        self.disk_cursor = only.unwrap_or(self.disk_cursor);
+        self.cfg = Arc::new(self.cfg.on_disks(&chosen));
+        self.mode = Mode::Normal;
+        if let Some(h) = self.scan.take() {
+            h.progress.cancel.store(true, Relaxed);
+        }
+        self.start_scan();
+    }
+
+    /// Nothing was scanned yet, so there is nothing to go back to.
+    fn first_choice(&self) -> bool {
+        self.scan.is_none() && self.scan_secs.is_none()
+    }
+
+    fn restart_as_admin(&mut self) {
+        if self.clean.is_some() || !os::can_elevate() {
+            return;
+        }
+        // Keep what was picked in the UI; a scope from the command line is
+        // passed on as it is.
+        let mut extra = Vec::new();
+        if self.cfg.ask_disk && !self.first_choice() {
+            for d in &self.cfg.disks {
+                extra.extend(["--disk".to_string(), d.to_string_lossy().chars().take(1).collect()]);
+            }
+        }
+        if self.dry_run && !std::env::args().any(|a| a == "--dry-run") {
+            extra.push("--dry-run".into());
+        }
+        if os::restart_elevated(&extra) {
+            self.quit = true;
+        } else {
+            self.notify("Windows did not start it as administrator", theme::REVIEW);
+        }
     }
 
     pub fn scanning(&self) -> bool {
@@ -281,6 +367,7 @@ impl App {
         if let Some(s) = finished {
             self.clean = None;
             self.apply_results(&s);
+            self.refresh_disks();
             self.mode = Mode::Result(s);
             changed = true;
         }
@@ -350,14 +437,16 @@ impl App {
         v
     }
 
-    /// Sidebar rows: (selector, bytes, count).
+    /// Sidebar rows. The sizes are what can be freed: LOCKED items count as
+    /// items, but not towards the bytes.
     pub fn sidebar(&self) -> Vec<(CatSel, Tally)> {
         let mut per = [Tally::default(); Category::ALL.len()];
         let mut all = Tally::default();
         for it in &self.items {
             let i = Category::ALL.iter().position(|c| *c == it.category()).unwrap_or(0);
-            per[i].add(it.bytes);
-            all.add(it.bytes);
+            let bytes = if it.selectable() { it.bytes } else { 0 };
+            per[i].add(bytes);
+            all.add(bytes);
         }
         let mut top = Tally::default();
         for i in self.top_picks() {
@@ -586,6 +675,10 @@ impl App {
             Btn::Help => self.mode = Mode::Help,
             Btn::Quit => self.quit = true,
             Btn::Cancel | Btn::Close => self.mode = Mode::Normal,
+            Btn::Disks => self.open_disks(),
+            Btn::ScanDisk => self.scan_disks(Some(self.disk_cursor)),
+            Btn::AllDisks => self.scan_disks(None),
+            Btn::Admin => self.restart_as_admin(),
             Btn::Execute => self.execute(),
         }
     }
@@ -603,6 +696,7 @@ impl App {
                 return;
             }
             Mode::Cleaning => return,
+            Mode::Disks => return self.on_disk_key(k),
             Mode::Result(_) => {
                 match k.code {
                     KeyCode::Char('r') => {
@@ -675,8 +769,33 @@ impl App {
             KeyCode::Char('/') => self.editing = true,
             KeyCode::Char('r') | KeyCode::F(5) => self.press(Btn::Rescan),
             KeyCode::Char('D') => self.press(Btn::DryRun),
+            KeyCode::Char('v') => self.press(Btn::Disks),
+            KeyCode::Char('u') => self.press(Btn::Admin),
             KeyCode::Enter | KeyCode::Char('p') | KeyCode::Char('d') | KeyCode::Delete => self.open_plan(),
             KeyCode::Char('?') | KeyCode::F(1) => self.mode = Mode::Help,
+            _ => {}
+        }
+    }
+
+    fn on_disk_key(&mut self, k: KeyEvent) {
+        let last = self.disks.len().saturating_sub(1);
+        // A disk's own letter wins over any command with that key.
+        if let KeyCode::Char(c) = k.code
+            && let Some(i) = self.disks.iter().position(|d| d.letter() == Some(c.to_ascii_uppercase()))
+        {
+            return self.scan_disks(Some(i));
+        }
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.disk_cursor = self.disk_cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.disk_cursor = (self.disk_cursor + 1).min(last),
+            KeyCode::Home => self.disk_cursor = 0,
+            KeyCode::End => self.disk_cursor = last,
+            KeyCode::Enter | KeyCode::Char(' ') => self.press(Btn::ScanDisk),
+            KeyCode::Char('a') => self.press(Btn::AllDisks),
+            KeyCode::Char('u') => self.press(Btn::Admin),
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Esc if self.first_choice() => self.quit = true,
+            KeyCode::Esc => self.mode = Mode::Normal,
             _ => {}
         }
     }
@@ -719,6 +838,12 @@ impl App {
                     self.toggle(vi);
                 }
             }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if matches!(self.mode, Mode::Disks) => {
+                let down = matches!(m.kind, MouseEventKind::ScrollDown);
+                let last = self.disks.len().saturating_sub(1);
+                self.disk_cursor =
+                    if down { (self.disk_cursor + 1).min(last) } else { self.disk_cursor.saturating_sub(1) };
+            }
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if !self.modal_open() => {
                 let down = matches!(m.kind, MouseEventKind::ScrollDown);
                 if self.side_area.contains(pos) {
@@ -755,6 +880,7 @@ impl App {
                 self.last_click = None;
             }
             Hit::Sort(k) => self.set_sort(k),
+            Hit::Disk(i) => self.scan_disks(Some(i)),
         }
     }
 }
@@ -770,15 +896,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn cfg() -> ScanConfig {
-        ScanConfig {
-            home: PathBuf::from("/home/u"),
-            cache_dir: PathBuf::from("/home/u/.cache"),
-            tmp_roots: vec![PathBuf::from("/tmp")],
-            project_roots: vec![PathBuf::from("/home/u")],
-            docker: false,
-            threads: 2,
-            uid: 1000,
-        }
+        ScanConfig::for_test(Path::new("/home/u"), Path::new("/tmp"))
     }
 
     fn items(n: usize) -> Vec<Item> {
@@ -839,10 +957,90 @@ mod tests {
                 draw(&mut app, w, h);
                 app.mode = Mode::Help;
                 draw(&mut app, w, h);
+                app.disks = demo_disks(n.min(9));
+                app.mode = Mode::Disks;
+                app.disk_cursor = app.disks.len().saturating_sub(1);
+                draw(&mut app, w, h);
                 app.mode = Mode::Result(summary.clone());
                 draw(&mut app, w, h);
             }
         }
+    }
+
+    fn demo_disks(n: usize) -> Vec<Disk> {
+        (0..n)
+            .map(|i| Disk {
+                root: PathBuf::from(format!("/disk{i}")),
+                label: format!("Disk {i}"),
+                fs: "NTFS".into(),
+                total: 500 << 30,
+                free: (i as u64) << 34,
+                removable: i % 2 == 1,
+                system: i == 0,
+            })
+            .collect()
+    }
+
+    fn key(app: &mut App, code: KeyCode) {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn picking_a_disk_limits_the_scan_to_it() {
+        let root = crate::clean::tests::sandbox("pick");
+        let mut disks = demo_disks(2);
+        for (d, name) in disks.iter_mut().zip(["c", "d"]) {
+            d.root = root.join(name);
+            std::fs::create_dir_all(root.join(name).join("tmp")).unwrap();
+            std::fs::create_dir_all(root.join(name).join("app/node_modules/x")).unwrap();
+            std::fs::write(root.join(name).join("app/package.json"), "{}").unwrap();
+            std::fs::write(root.join(name).join("app/node_modules/x/i.js"), "x".repeat(9000)).unwrap();
+        }
+        let cfg = ScanConfig { ask_disk: true, whole_disks: true, ..crate::clean::tests::cfg_for(&root.join("c")) };
+        let mut app = App::new(cfg, false);
+        app.disks = disks;
+        app.detect_disks = Vec::new;
+        app.open_disks();
+        draw(&mut app, 100, 30);
+        assert!(app.scan.is_none(), "nothing is scanned before a disk is chosen");
+
+        // Click the second disk.
+        let (area, _) = *app.hits.iter().find(|(_, h)| *h == Hit::Disk(1)).expect("disk rows are clickable");
+        let at = |r: Rect| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: r.x + 2,
+            row: r.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.on_mouse(at(area));
+        assert!(matches!(app.mode, Mode::Normal) && app.scanning());
+        while app.scanning() {
+            app.poll_bg();
+        }
+        let paths = |app: &App| -> Vec<PathBuf> { app.items.iter().map(|i| i.entries[0].path.clone()).collect() };
+        assert_eq!(paths(&app), vec![root.join("d/app/node_modules")]);
+
+        // Back to the picker with `v`, Esc keeps the results, `a` takes all disks.
+        key(&mut app, KeyCode::Char('v'));
+        assert!(matches!(app.mode, Mode::Disks));
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode, Mode::Normal) && !app.quit && app.items.len() == 1);
+        key(&mut app, KeyCode::Char('v'));
+        key(&mut app, KeyCode::Char('a'));
+        while app.scanning() {
+            app.poll_bg();
+        }
+        assert_eq!(app.items.len(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn no_disks_are_offered_where_there_is_no_choice() {
+        let mut app = App::new(cfg(), false);
+        app.detect_disks = || demo_disks(2);
+        app.refresh_disks(); // as after a cleanup
+        app.open_disks();
+        assert!(app.disks.is_empty() && matches!(app.mode, Mode::Normal));
     }
 
     #[test]

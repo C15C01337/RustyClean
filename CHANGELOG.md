@@ -6,6 +6,39 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
+rustyclean now runs on Windows.
+
+### Added
+
+- **Windows version**: one self-contained `rustyclean.exe` for Windows 10 and 11 (x86_64), with the same interface,
+  safety levels and commands as on Linux.
+- Disk picker on Windows: detects fixed and removable disks with their free space and asks which to scan first
+  (`v` in the UI, `--disk C` / `--disk all` on the command line).
+- 20 rules for Windows: caches of any browser, Electron or WebView2 app, updater downloads, installer leftovers, Store
+  apps, game launchers, IDEs, crash dumps, update downloads, Delivery Optimization, servicing logs, driver installers and
+  more. WSL / Docker virtual disks, `hiberfil.sys` and `Windows.old` are shown as LOCKED with advice.
+- *Run as admin* button (`u`) that restarts with administrator rights to clean Windows' own leftovers.
+- Rules on both systems for .NET `bin` / `obj`, the NuGet package folder, and Unity / Unreal caches.
+- [`docs/WINDOWS.md`](https://github.com/C15C01337/RustyClean/blob/main/docs/WINDOWS.md): where junk collects on Windows, what is
+  safe to delete and what never is, with sources.
+
+### Changed
+
+- Sizes in the category list no longer include LOCKED items, so they show what can really be freed.
+- The details of a LOCKED item say that it will not be touched, instead of "deletes files".
+
+### Security
+
+Found and fixed in the review of the Windows version before its first release, so never shipped
+([`docs/AUDIT.md`](https://github.com/C15C01337/RustyClean/blob/main/docs/AUDIT.md#windows-version-020)):
+
+- A `docker.exe` in the same folder as `rustyclean.exe`, for example in Downloads, is never run.
+- As administrator, the files of other users are left alone, and PowerShell loads only modules that came with Windows.
+- Which folders belong to Windows is asked from Windows, not read from environment variables.
+- The deletion guard protects those folders with `--home` as well.
+
 ## [0.1.0] - 2026-12-17
 
 First public release.
@@ -40,5 +73,6 @@ never shipped:
 - The deletion guard refuses anything inside credential stores (`~/.ssh`, `~/.gnupg`, `~/.aws`, …).
 - `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/C15C01337/RustyClean/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/C15C01337/RustyClean/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/C15C01337/RustyClean/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/C15C01337/RustyClean/releases/tag/v0.1.0

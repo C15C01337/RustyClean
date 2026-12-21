@@ -348,7 +348,7 @@
 <text x="32.0 50.0 59.0 68.0 86.0 95.0 104.0 113.0 122.0" y="214.0" fill="#c0caf5">◉Allitems</text>
 <path d="M297.5 200.0V219.0" stroke="#3b4261" stroke-width="1.2" fill="none"/>
 <path d="M306.5 200.0V219.0" stroke="#4f7c9a" stroke-width="1.2" fill="none"/>
-<text x="221.0 230.0 239.0 248.0 266.0 275.0" y="214.0" fill="#8189b3">52.6GB</text>
+<text x="221.0 230.0 239.0 248.0 266.0 275.0" y="214.0" fill="#8189b3">51.8GB</text>
 <rect x="349.0" y="204.0" width="5.0" height="11.0" fill="#7dcfff"/>
 <rect x="358.0" y="204.0" width="5.0" height="11.0" fill="#7dcfff"/>
 <rect x="367.0" y="204.0" width="5.0" height="11.0" fill="#7dcfff"/>
@@ -471,14 +471,14 @@
 <text x="653.0 662.0 671.0 680.0 689.0 698.0 716.0 725.0 734.0 743.0 761.0 770.0 779.0 788.0 806.0 815.0 824.0 833.0 842.0 851.0 860.0 869.0" y="290.0" fill="#c0caf5">ClaudeCodefilecheckpo…</text>
 <path d="M1125.5 276.0V295.0" stroke="#4f7c9a" stroke-width="1.2" fill="none"/>
 <text x="887.0 896.0 905.0 914.0 923.0 932.0 941.0 950.0 959.0 968.0 977.0 986.0 995.0 1004.0 1013.0 1022.0 1031.0 1040.0 1049.0 1058.0 1067.0 1076.0" y="290.0" fill="#4a5175">~/.claude/file-history</text>
-<rect x="23.0" y="295.0" width="36.4" height="19.4" fill="#374230"/>
+<rect x="23.0" y="295.0" width="27.4" height="19.4" fill="#374230"/>
 <rect x="545.0" y="295.0" width="72.4" height="19.4" fill="#8ab25f"/>
 <path d="M18.5 295.0V314.0" stroke="#3b4261" stroke-width="1.2" fill="none"/>
 <text x="32.0" y="309.0" fill="#9ece6a">■</text>
 <text x="50.0 59.0 68.0 77.0 86.0 95.0 104.0 113.0 122.0 131.0 140.0 149.0" y="309.0" fill="#c0caf5">node_modules</text>
 <path d="M297.5 295.0V314.0" stroke="#3b4261" stroke-width="1.2" fill="none"/>
 <path d="M306.5 295.0V314.0" stroke="#4f7c9a" stroke-width="1.2" fill="none"/>
-<text x="221.0 230.0 239.0 248.0 266.0 275.0" y="309.0" fill="#8189b3">2.05GB</text>
+<text x="221.0 230.0 239.0 248.0 266.0 275.0" y="309.0" fill="#8189b3">1.21GB</text>
 <rect x="349.0" y="299.0" width="5.0" height="11.0" fill="#8189b3"/>
 <rect x="358.0" y="299.0" width="5.0" height="11.0" fill="#8189b3"/>
 <rect x="367.5" y="299.5" width="4.0" height="10.0" stroke="#4a5175" stroke-width="1" fill="none"/>

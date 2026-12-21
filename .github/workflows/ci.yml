@@ -18,8 +18,12 @@ env:
 
 jobs:
   check:
-    name: fmt · clippy · test
-    runs-on: ubuntu-latest
+    name: fmt · clippy · test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -31,12 +35,17 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        # Runs as the unprivileged `runner` user, which the permission tests rely on.
+        # On Linux this runs as the unprivileged `runner` user, which the
+        # permission tests rely on.
         run: cargo test --locked
 
   msrv:
-    name: MSRV (Rust 1.88)
-    runs-on: ubuntu-latest
+    name: MSRV (Rust 1.88, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
